@@ -102,8 +102,6 @@ public:
         return m_is_extended_sequence_number;
     }
 
-    bool has_option(rmx_input_option checkOption) const;
-
 private:
     /**
      * @brief: Handles received packet.
