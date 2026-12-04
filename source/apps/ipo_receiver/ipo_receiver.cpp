@@ -93,38 +93,56 @@ ReturnStatus IPOReceiverCLISettingsBuilder::add_cli_options(IPOReceiverSettings&
         std::cerr << "CLI parser manager is not initialized" << std::endl;
         return ReturnStatus::failure;
     }
-    m_cli_parser_manager->add_option(CLIOptStr::SRC_IPS);
-    m_cli_parser_manager->add_option(CLIOptStr::DST_IPS);
-    m_cli_parser_manager->add_option(CLIOptStr::LOCAL_IPS);
-    m_cli_parser_manager->add_option(CLIOptStr::DST_PORTS);
-    m_cli_parser_manager->add_option(CLIOptStr::THREADS);
-    m_cli_parser_manager->add_option(CLIOptStr::STREAMS);
-    m_cli_parser_manager->add_option(CLIOptStr::PACKETS);
-    m_cli_parser_manager->add_option(CLIOptStr::PAYLOAD_SIZE);
-    m_cli_parser_manager->add_option(CLIOptStr::APP_HDR_SIZE);
-    m_cli_parser_manager->add_option(CLIOptStr::INTERNAL_CORE);
-    m_cli_parser_manager->add_option(CLIOptStr::APPLICATION_CORE);
-    m_cli_parser_manager->add_option(CLIOptStr::SLEEP_US);
-#ifdef CUDA_ENABLED
-    m_cli_parser_manager->add_option(CLIOptStr::GPU_ID);
-    m_cli_parser_manager->add_option(CLIOptStr::LOCK_GPU_CLOCKS);
-#endif
-    m_cli_parser_manager->add_option(CLIOptStr::ALLOCATOR_TYPE);
-    m_cli_parser_manager->add_option(CLIOptStr::REGISTER_MEMORY);
-    m_cli_parser_manager->add_option(CLIOptStr::RX_STREAM_TYPE);
-    m_cli_parser_manager->add_option(CLIOptStr::VERBOSE);
-    m_cli_parser_manager->add_option(CLIOptStr::STATS_REPORT_INTERVAL);
 
-    CLI::App_p parser = m_cli_parser_manager->get_parser();
-    parser->add_option("-D,--max-pd", settings.max_path_differential_us, "Maximum path differential, us", true)
-        ->check(CLI::Range(1, USECS_IN_SECOND));
-    parser->add_flag("-X,--ext-seq-num", settings.is_extended_sequence_number,
-        "Parse extended sequence number from RTP payload");
-    return ReturnStatus::success;
+    ReturnStatus rc = ReturnStatus::success;
+
+    // Adds a CLI option and records a failure if it could not be registered.
+    auto add_option = [&](const std::string& option_name) -> CLI::Option* {
+        auto* option = m_cli_parser_manager->add_option(option_name);
+        if (option == nullptr) {
+            rc = ReturnStatus::failure;
+        }
+        return option;
+    };
+
+    try {
+        add_option(CLIOptStr::SRC_IPS);
+        add_option(CLIOptStr::DST_IPS);
+        add_option(CLIOptStr::LOCAL_IPS);
+        add_option(CLIOptStr::DST_PORTS);
+        add_option(CLIOptStr::THREADS);
+        add_option(CLIOptStr::STREAMS);
+        add_option(CLIOptStr::PACKETS);
+        add_option(CLIOptStr::PAYLOAD_SIZE);
+        add_option(CLIOptStr::APP_HDR_SIZE);
+        add_option(CLIOptStr::INTERNAL_CORE);
+        add_option(CLIOptStr::APPLICATION_CORE);
+        add_option(CLIOptStr::SLEEP_US);
+#ifdef CUDA_ENABLED
+        add_option(CLIOptStr::GPU_ID);
+        add_option(CLIOptStr::LOCK_GPU_CLOCKS);
+#endif
+        add_option(CLIOptStr::ALLOCATOR_TYPE);
+        add_option(CLIOptStr::REGISTER_MEMORY);
+        add_option(CLIOptStr::ALLOCATE_EXTRA_STREAM_BUFFERS);
+        add_option(CLIOptStr::RX_STREAM_TYPE);
+        add_option(CLIOptStr::VERBOSE);
+        add_option(CLIOptStr::STATS_REPORT_INTERVAL);
+
+        CLI::App_p parser = m_cli_parser_manager->get_parser();
+        parser->add_option("-D,--max-pd", settings.max_path_differential_us, "Maximum path differential, us", true)
+            ->check(CLI::Range(1, USECS_IN_SECOND));
+        parser->add_flag("-X,--ext-seq-num", settings.is_extended_sequence_number,
+            "Parse extended sequence number from RTP payload");
+    } catch (const CLI::Error& error) {
+        std::cerr << "Failed to register CLI options: " << error.what() << std::endl;
+        return ReturnStatus::failure;
+    }
+    return rc;
 }
 
 IPOReceiverApp::IPOReceiverApp(std::unique_ptr<ISettingsBuilder<IPOReceiverSettings>> settings_builder) :
-    ReceiverBaseApp(),
+    ReceiverBaseApp<IPOReceiverIONodeSettings>(),
     m_settings_builder(std::move(settings_builder))
 {
 }
@@ -151,6 +169,17 @@ ReturnStatus IPOReceiverApp::initialize_app_settings()
 void IPOReceiverApp::run_receiver_threads()
 {
     run_threads(m_receivers);
+}
+
+std::vector<IPOReceiverIONodeSettings> IPOReceiverApp::get_io_nodes_settings() const
+{
+    std::vector<IPOReceiverIONodeSettings> settings;
+
+    settings.reserve(m_receivers.size());
+    for (const auto& receiver : m_receivers) {
+        settings.push_back(receiver->get_settings());
+    }
+    return settings;
 }
 
 void IPOReceiverApp::configure_network_flows()
@@ -192,8 +221,8 @@ void IPOReceiverApp::initialize_receive_io_nodes()
         auto flows = std::vector<std::vector<ReceiveFlow>>(
             m_flows.begin() + streams_offset,
             m_flows.begin() + streams_offset + m_streams_per_thread[rx_idx]);
-        m_receivers.push_back(std::unique_ptr<ReceiverIONodeBase>(new IPOReceiverIONode(
-            *m_app_settings,
+        m_receivers.push_back(std::unique_ptr<ReceiverIONodeBase<IPOReceiverIONodeSettings>>(new IPOReceiverIONode(
+            m_app_settings,
             m_ipo_receiver_settings->max_path_differential_us,
             m_ipo_receiver_settings->is_extended_sequence_number,
             m_app_settings->local_ips,

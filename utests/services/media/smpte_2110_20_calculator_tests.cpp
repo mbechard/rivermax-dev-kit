@@ -52,6 +52,17 @@ protected:
         m_settings.sample_rate = 90000;
     }
 
+    /** Create raw media settings of an extended video format without running the calculator. */
+    void create_extended_settings(Resolution resolution, VideoSampling sampling_type, VideoBitDepth bit_depth,
+                                  VideoScanType scan_type = VideoScanType::Progressive)
+    {
+        m_settings = SMPTE_2110_20_MediaSettings();
+        create_settings(scan_type, FrameRate(60), resolution);
+        m_settings.sampling_type = sampling_type;
+        m_settings.bit_depth = bit_depth;
+        m_settings.enable_extended_video_formats = true;
+    }
+
     /** Create media settings and run calculator, asserting success. */
     void init_settings(VideoScanType scan_type, FrameRate frame_rate,
                        Resolution resolution = {_1080_WIDTH, _1080_HEIGHT})
@@ -77,6 +88,18 @@ protected:
     SMPTE_2110_20_MediaSettings m_settings;
 };
 
+struct VideoPgroupCase
+{
+    const char* name;
+    VideoSampling sampling_type;
+    VideoBitDepth bit_depth;
+    uint16_t pixel_columns_in_pgroup;
+    size_t bytes_per_pixel;
+};
+
+class VideoSettingsCalculatorPgroupTest : public VideoSettingsCalculatorTest,
+                                          public testing::WithParamInterface<VideoPgroupCase> {};
+
 /* Test interlaced 1080i50 field-based calculations */
 TEST_F(VideoSettingsCalculatorTest, Interlaced_1080i50_FieldBasedValues)
 {
@@ -86,7 +109,7 @@ TEST_F(VideoSettingsCalculatorTest, Interlaced_1080i50_FieldBasedValues)
     // - Full frame: 1920x1080, 25 fps
     // - Field: 1920x540, 50 fields/sec
 
-    EXPECT_EQ(m_settings.lines_in_frame_field, 540)
+    EXPECT_EQ(m_settings.lines_in_media_unit, 540)
         << "Lines in field should be 540 for 1080i";
 
     // 1 second / 50 fields = 20,000,000 ns per field
@@ -97,8 +120,8 @@ TEST_F(VideoSettingsCalculatorTest, Interlaced_1080i50_FieldBasedValues)
     EXPECT_NEAR(rational_cast<double>(m_settings.ticks_per_media_unit), 1800.0, 1.0)
         << "RTP timestamp increment should be 1800 per field for 1080i50";
 
-    // Packets per field = packets_in_line * 540
-    size_t expected_packets_per_field = m_settings.packets_in_line * 540;
+    // Packets per field = packets_in_pgroup_row * 540
+    size_t expected_packets_per_field = m_settings.packets_in_pgroup_row * 540;
     EXPECT_EQ(m_settings.packets_in_media_unit, expected_packets_per_field)
         << "Packets per field should be half of full frame";
 
@@ -123,7 +146,7 @@ TEST_F(VideoSettingsCalculatorTest, Interlaced_1080i60_FractionalFrameRate)
     EXPECT_NEAR(rational_cast<double>(m_settings.ticks_per_media_unit), expected_ticks, 1.0)
         << "RTP timestamp increment should be ~1501.5 per field for 1080i59.94";
 
-    EXPECT_EQ(m_settings.lines_in_frame_field, 540)
+    EXPECT_EQ(m_settings.lines_in_media_unit, 540)
         << "Lines in field should be 540 for 1080i59.94";
 }
 
@@ -132,7 +155,7 @@ TEST_F(VideoSettingsCalculatorTest, Progressive_1080p60_FrameBasedValues)
 {
     init_settings(VideoScanType::Progressive, FrameRate(60));
 
-    EXPECT_EQ(m_settings.lines_in_frame_field, 1080)
+    EXPECT_EQ(m_settings.lines_in_media_unit, 1080)
         << "Lines should be 1080 for progressive";
 
     // Frame time for 1080p60: 1 second / 60 = 16,666,667 ns
@@ -143,7 +166,7 @@ TEST_F(VideoSettingsCalculatorTest, Progressive_1080p60_FrameBasedValues)
     EXPECT_NEAR(rational_cast<double>(m_settings.ticks_per_media_unit), 1500.0, 1.0)
         << "RTP timestamp increment should be 1500 per frame for 1080p60";
 
-    size_t expected_packets_per_frame = m_settings.packets_in_line * 1080;
+    size_t expected_packets_per_frame = m_settings.packets_in_pgroup_row * 1080;
     EXPECT_EQ(m_settings.packets_in_media_unit, expected_packets_per_frame)
         << "Packets should be for full frame in progressive";
 }
@@ -210,11 +233,27 @@ TEST_F(VideoSettingsCalculatorTest, ProgressiveVsInterlaced_CompareFieldToFrame)
                 rational_cast<double>(intl_settings.ticks_per_media_unit), 1.0)
         << "Progressive 50fps and interlaced 25fps should have same RTP timestamp increment";
 
-    EXPECT_EQ(intl_settings.lines_in_frame_field, prog_settings.lines_in_frame_field / 2)
+    EXPECT_EQ(intl_settings.lines_in_media_unit, prog_settings.lines_in_media_unit / 2)
         << "Interlaced field lines should be half of progressive frame lines";
 
     EXPECT_EQ(intl_settings.packets_in_media_unit, prog_settings.packets_in_media_unit / 2)
         << "Interlaced field packets should be half of progressive frame packets";
+}
+
+/* Test progressive 4:2:0 uses two-row pgroup geometry */
+TEST_F(VideoSettingsCalculatorTest, Progressive_420_UsesTwoRowPgroupGeometry)
+{
+    create_settings(VideoScanType::Progressive, FrameRate(60));
+    m_settings.sampling_type = VideoSampling::YCbCr_4_2_0;
+    m_settings.bit_depth = VideoBitDepth::_10;
+    calculate_and_assert_success();
+
+    EXPECT_EQ(m_settings.pixel_columns_in_pgroup, 4);
+    EXPECT_EQ(m_settings.pixel_rows_in_pgroup, 2);
+    EXPECT_EQ(m_settings.pgroups_in_pgroup_row, 480);
+    EXPECT_EQ(m_settings.pgroups_in_packet, 80);
+    EXPECT_EQ(m_settings.packets_in_pgroup_row, 6);
+    EXPECT_EQ(m_settings.packets_in_media_unit, 3240);
 }
 
 /* Test rejection of 4:2:0 sampling with interlaced video */
@@ -260,7 +299,7 @@ TEST_F(VideoSettingsCalculatorTest, Interlaced_1080i29_97)
 {
     init_settings(VideoScanType::Interlaced, FrameRate(30000, 1001));
 
-    EXPECT_EQ(m_settings.lines_in_frame_field, 540)
+    EXPECT_EQ(m_settings.lines_in_media_unit, 540)
         << "Lines in field should be 540 for 1080i29.97";
 
     double expected_field_time_ns = (NS_IN_SEC * 1001.0 / 30000.0) / 2.0;
@@ -292,4 +331,89 @@ TEST_F(VideoSettingsCalculatorTest, Interlaced_12bit_ByteCount)
     // Field: 1920 * 540 * 3 = 3,110,400 bytes
     EXPECT_EQ(m_settings.bytes_per_media_unit, static_cast<size_t>(1920 * 540 * 3))
         << "Bytes per field should be correct for 12-bit interlaced";
+}
+
+/* Test a resolution outside the supported ones needs extended video formats */
+TEST_F(VideoSettingsCalculatorTest, ExtendedFormatsDisabled_RejectsUnsupportedResolution)
+{
+    create_settings(VideoScanType::Progressive, FrameRate(60), {1280, 720});
+
+    EXPECT_EQ(calculate(), ReturnStatus::failure)
+        << "1280x720 must be rejected without extended video formats";
+}
+
+/* Test a bit depth outside the supported ones needs extended video formats */
+TEST_F(VideoSettingsCalculatorTest, ExtendedFormatsDisabled_Rejects16BitDepth)
+{
+    create_settings(VideoScanType::Progressive, FrameRate(60));
+    m_settings.bit_depth = VideoBitDepth::_16;
+
+    EXPECT_EQ(calculate(), ReturnStatus::failure)
+        << "16-bit depth must be rejected without extended video formats";
+}
+
+/* Test extended video formats accept a resolution outside the supported ones */
+TEST_F(VideoSettingsCalculatorTest, ExtendedFormats_AcceptsUnsupportedResolution)
+{
+    create_extended_settings({1280, 720}, VideoSampling::YCbCr_4_2_2, VideoBitDepth::_10);
+    calculate_and_assert_success();
+
+    // For 1280x720 4:2:2 10-bit: 640 pgroups of 5 bytes per row.
+    EXPECT_EQ(m_settings.pgroups_in_pgroup_row, 640);
+    EXPECT_EQ(m_settings.bytes_per_media_unit, static_cast<size_t>(640 * 5 * 720));
+}
+
+/* Test 16-bit and 16-bit float pgroup geometry */
+TEST_P(VideoSettingsCalculatorPgroupTest, ExtendedFormats_16BitPgroupGeometry)
+{
+    const auto& test_case = GetParam();
+    create_extended_settings({_1080_WIDTH, _1080_HEIGHT}, test_case.sampling_type, test_case.bit_depth);
+    calculate_and_assert_success();
+
+    EXPECT_EQ(m_settings.pixel_columns_in_pgroup, test_case.pixel_columns_in_pgroup);
+    EXPECT_EQ(m_settings.pixel_rows_in_pgroup, 1);
+    EXPECT_EQ(m_settings.bytes_per_media_unit,
+              static_cast<size_t>(_1080_WIDTH) * _1080_HEIGHT * test_case.bytes_per_pixel);
+}
+
+static std::string VideoPgroupCaseName(const testing::TestParamInfo<VideoPgroupCase>& info)
+{
+    return info.param.name;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    VideoPgroupGeometry,
+    VideoSettingsCalculatorPgroupTest,
+    testing::Values(
+        VideoPgroupCase{"YCbCr422_16", VideoSampling::YCbCr_4_2_2, VideoBitDepth::_16, 2, 4},
+        VideoPgroupCase{"YCbCr444_16f", VideoSampling::YCbCr_4_4_4, VideoBitDepth::_16f, 1, 6},
+        VideoPgroupCase{"RGB_16", VideoSampling::RGB, VideoBitDepth::_16, 1, 6},
+        VideoPgroupCase{"KEY_16f", VideoSampling::KEY, VideoBitDepth::_16f, 1, 2}),
+    VideoPgroupCaseName);
+
+/* Test a 4:2:0 frame of odd height is rejected */
+TEST_F(VideoSettingsCalculatorTest, ExtendedFormats_Progressive_420_RejectsOddHeight)
+{
+    create_extended_settings({1920, 1081}, VideoSampling::YCbCr_4_2_0, VideoBitDepth::_10);
+
+    EXPECT_EQ(calculate(), ReturnStatus::failure)
+        << "4:2:0 pgroups span two rows, so an odd height must be rejected";
+}
+
+/* Test both ends of the valid resolution range */
+TEST_F(VideoSettingsCalculatorTest, ExtendedFormats_ResolutionRange)
+{
+    constexpr uint16_t max_dimension = 32767;
+
+    create_extended_settings({1, 1}, VideoSampling::YCbCr_4_2_2, VideoBitDepth::_8);
+    EXPECT_EQ(calculate(), ReturnStatus::success);
+
+    create_extended_settings({max_dimension, max_dimension}, VideoSampling::YCbCr_4_2_2, VideoBitDepth::_8);
+    EXPECT_EQ(calculate(), ReturnStatus::success);
+
+    create_extended_settings({max_dimension + 1, 2}, VideoSampling::YCbCr_4_2_2, VideoBitDepth::_10);
+    EXPECT_EQ(calculate(), ReturnStatus::failure) << "Width above the maximum must be rejected";
+
+    create_extended_settings({2, max_dimension + 1}, VideoSampling::YCbCr_4_2_2, VideoBitDepth::_10);
+    EXPECT_EQ(calculate(), ReturnStatus::failure) << "Height above the maximum must be rejected";
 }

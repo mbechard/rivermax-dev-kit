@@ -19,8 +19,6 @@
 #include <algorithm>
 #include <sstream>
 
-#include "rt_threads.h"
-
 #include "rdk/apps/media_receiver/media_receiver.h"
 #include "rdk/io_node/receivers/rtp_receiver_io_node.h"
 #include "rdk/services/cli/options.h"
@@ -107,38 +105,67 @@ ReturnStatus MediaReceiverCLISettingsBuilder::add_cli_options(MediaReceiverSetti
         std::cerr << "CLI parser manager is not initialized" << std::endl;
         return ReturnStatus::failure;
     }
-    m_cli_parser_manager->add_option(CLIOptStr::SRC_IP);
-    m_cli_parser_manager->add_option(CLIOptStr::DST_IP);
-    m_cli_parser_manager->add_option(CLIOptStr::LOCAL_IP);
-    m_cli_parser_manager->add_option(CLIOptStr::DST_PORT);
-    m_cli_parser_manager->add_option(CLIOptStr::THREADS);
-    m_cli_parser_manager->add_option(CLIOptStr::STREAMS);
-    m_cli_parser_manager->add_option(CLIOptStr::PAYLOAD_SIZE);
-    m_cli_parser_manager->add_option(CLIOptStr::APP_HDR_SIZE);
-    m_cli_parser_manager->add_option(CLIOptStr::INTERNAL_CORE);
-    m_cli_parser_manager->add_option(CLIOptStr::APPLICATION_CORE);
+
+    ReturnStatus rc = ReturnStatus::success;
+
+    // Adds a CLI option and records a failure if it could not be registered.
+    auto add_option = [&](const std::string& option_name) -> CLI::Option* {
+        auto* option = m_cli_parser_manager->add_option(option_name);
+        if (option == nullptr) {
+            rc = ReturnStatus::failure;
+        }
+        return option;
+    };
+
+    auto add_grouped_option = [&](const std::string& option_name, const std::string& group) {
+        if (auto* option = add_option(option_name)) {
+            option->group(group);
+        }
+    };
+
+    try {
+        add_option(CLIOptStr::SRC_IP);
+        add_option(CLIOptStr::DST_IP);
+        add_option(CLIOptStr::LOCAL_IP);
+        add_option(CLIOptStr::DST_PORT);
+        add_option(CLIOptStr::THREADS);
+        add_option(CLIOptStr::STREAMS);
+        add_option(CLIOptStr::PAYLOAD_SIZE);
+        add_option(CLIOptStr::APP_HDR_SIZE);
+        add_option(CLIOptStr::INTERNAL_CORE);
+        add_option(CLIOptStr::APPLICATION_CORE);
 #ifdef CUDA_ENABLED
-    m_cli_parser_manager->add_option(CLIOptStr::GPU_ID);
-    m_cli_parser_manager->add_option(CLIOptStr::LOCK_GPU_CLOCKS);
+        add_option(CLIOptStr::GPU_ID);
+        add_option(CLIOptStr::LOCK_GPU_CLOCKS);
 #endif
-    m_cli_parser_manager->add_option(CLIOptStr::ALLOCATOR_TYPE);
-    m_cli_parser_manager->add_option(CLIOptStr::REGISTER_MEMORY);
-    m_cli_parser_manager->add_option(CLIOptStr::VERBOSE);
-    m_cli_parser_manager->add_option(CLIOptStr::STATS_REPORT_INTERVAL);
-    m_cli_parser_manager->add_option(CLIOptStr::ENABLE_VIDEO)->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::VIDEO_RESOLUTION)->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::VIDEO_FRAME_RATE)->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::VIDEO_SAMPLING)->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::VIDEO_SCAN_TYPE)->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::VIDEO_BIT_DEPTH)->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::ENABLE_AUDIO)->group(CLIGroupStr::AUDIO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::PTIME_US)->group(CLIGroupStr::AUDIO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::AUDIO_SAMPLING_RATE)->group(CLIGroupStr::AUDIO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::AUDIO_ENCODING)->group(CLIGroupStr::AUDIO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::ENABLE_ANCILLARY)->group(CLIGroupStr::ANCILLARY_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::ANCILLARY_TYPES)->group(CLIGroupStr::ANCILLARY_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::ANCILLARY_DATA_WORDS_COUNT)->group(CLIGroupStr::ANCILLARY_FORMAT_OPTIONS);
-    return ReturnStatus::success;
+        add_option(CLIOptStr::ALLOCATOR_TYPE);
+        add_option(CLIOptStr::REGISTER_MEMORY);
+        add_option(CLIOptStr::VERBOSE);
+        add_option(CLIOptStr::STATS_REPORT_INTERVAL);
+        add_grouped_option(CLIOptStr::ENABLE_VIDEO, CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+        if (auto* option = add_option(CLIOptStr::VIDEO_RESOLUTION)) {
+            option->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+            option->check(CLI::IsMember(SUPPORTED_VIDEO_RESOLUTIONS).description(""));
+        }
+        add_grouped_option(CLIOptStr::VIDEO_FRAME_RATE, CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::VIDEO_SAMPLING, CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::VIDEO_SCAN_TYPE, CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+        if (auto* option = add_option(CLIOptStr::VIDEO_BIT_DEPTH)) {
+            option->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+            option->check(CLI::IsMember(SUPPORTED_VIDEO_BIT_DEPTHS).description(""));
+        }
+        add_grouped_option(CLIOptStr::ENABLE_AUDIO, CLIGroupStr::AUDIO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::PTIME_US, CLIGroupStr::AUDIO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::AUDIO_SAMPLING_RATE, CLIGroupStr::AUDIO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::AUDIO_ENCODING, CLIGroupStr::AUDIO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::ENABLE_ANCILLARY, CLIGroupStr::ANCILLARY_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::ANCILLARY_TYPES, CLIGroupStr::ANCILLARY_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::ANCILLARY_DATA_WORDS_COUNT, CLIGroupStr::ANCILLARY_FORMAT_OPTIONS);
+    } catch (const CLI::Error& error) {
+        std::cerr << "Failed to register CLI options: " << error.what() << std::endl;
+        return ReturnStatus::failure;
+    }
+    return rc;
 }
 
 const std::unordered_map<SMPTEStandard, std::function<ReturnStatus(MediaReceiverApp*)>>
@@ -149,7 +176,7 @@ const std::unordered_map<SMPTEStandard, std::function<ReturnStatus(MediaReceiver
 };
 
 MediaReceiverApp::MediaReceiverApp(std::unique_ptr<ISettingsBuilder<MediaReceiverSettings>> settings_builder)
-    : ReceiverBaseApp(),
+    : ReceiverBaseApp<RTPReceiverIONodeSettings>(),
       m_settings_builder(std::move(settings_builder))
 {
     m_num_paths_per_stream = 1;
@@ -209,6 +236,17 @@ ReturnStatus MediaReceiverApp::initialize_smpte_standards()
     return configure_smpte_standards_processing();
 }
 
+std::vector<RTPReceiverIONodeSettings> MediaReceiverApp::get_io_nodes_settings() const
+{
+    std::vector<RTPReceiverIONodeSettings> settings;
+
+    settings.reserve(m_receivers.size());
+    for (const auto& receiver : m_receivers) {
+        settings.push_back(receiver->get_settings());
+    }
+    return settings;
+}
+
 void MediaReceiverApp::configure_network_flows()
 {
     std::string ip_prefix_str;
@@ -235,7 +273,7 @@ void MediaReceiverApp::initialize_receive_io_nodes()
     size_t streams_offset = 0;
     for (size_t rx_idx = 0; rx_idx < m_app_settings->num_of_threads; rx_idx++) {
         const auto& node = m_media_receiver_settings->smpte_standard_to_nodes[rx_idx];
-        const MediaSettings& media_settings = node.first;
+        const MediaSettings& media_settings = *node.first;
         SMPTEStandard config_smpte_standard = media_settings.get_smpte_standard();
         bool is_extended_seq = (config_smpte_standard == SMPTEStandard::ST_2110_20 ||
                                config_smpte_standard == SMPTEStandard::ST_2110_40);
@@ -245,18 +283,27 @@ void MediaReceiverApp::initialize_receive_io_nodes()
         auto flows = std::vector<ReceiveFlow>(
             m_flows.begin() + streams_offset,
             m_flows.begin() + streams_offset + m_streams_per_thread[rx_idx]);
-        m_receivers.push_back(std::unique_ptr<ReceiverIONodeBase>(new RTPReceiverIONode(
-            *m_app_settings,
-            is_extended_seq,
-            { m_app_settings->local_ip },
-            rx_idx,
-            recv_cpu_core,
-            *m_memory_utils,
-            false)));
-        static_cast<RTPReceiverIONode*>(m_receivers[rx_idx].get())->initialize_streams(streams_offset, flows);
-        m_receivers[rx_idx]->set_statistics_report_interval(m_app_settings->stats_report_interval_ms);
+        auto receiver = std::make_unique<RTPReceiverIONode<RTPReceiverIONodeSettings>>(
+            build_node_settings(rx_idx, recv_cpu_core, is_extended_seq), *m_memory_utils);
+        receiver->initialize_streams(streams_offset, flows);
+        receiver->set_statistics_report_interval(m_app_settings->stats_report_interval_ms);
+        m_receivers.push_back(std::move(receiver));
         streams_offset += m_streams_per_thread[rx_idx];
     }
+}
+
+RTPReceiverIONodeSettings MediaReceiverApp::build_node_settings(size_t index, int cpu_core_affinity,
+    bool is_extended_sequence_number) const
+{
+    RTPReceiverIONodeSettings settings;
+
+    settings.id = index;
+    settings.app_settings = m_app_settings;
+    settings.cpu_core_affinity = cpu_core_affinity;
+    settings.devices = { m_app_settings->local_ip };
+    settings.is_extended_sequence_number = is_extended_sequence_number;
+    settings.process_headers = false;
+    return settings;
 }
 
 void MediaReceiverApp::distribute_work_for_threads()
@@ -270,7 +317,7 @@ void MediaReceiverApp::distribute_work_for_threads()
 }
 
 template <typename SettingsType>
-ReturnStatus MediaReceiverApp::configure_media_type_helper(std::unique_ptr<SettingsType> settings,
+ReturnStatus MediaReceiverApp::configure_media_type_helper(std::shared_ptr<SettingsType> settings,
     const std::string& smpte_standard_name)
 {
     size_t num_of_threads = std::min<size_t>(m_app_settings->num_of_threads,
@@ -293,9 +340,8 @@ ReturnStatus MediaReceiverApp::configure_media_type_helper(std::unique_ptr<Setti
             num_of_streams_in_cur_thread = min_number_streams_per_thread;
         }
         m_media_receiver_settings->smpte_standard_to_nodes.emplace_back(
-            *settings, num_of_streams_in_cur_thread);
+            settings, num_of_streams_in_cur_thread);
     }
-    m_media_receiver_settings->smpte_standard_configs.push_back(std::move(settings));
     return ReturnStatus::success;
 }
 
@@ -305,7 +351,7 @@ ReturnStatus MediaReceiverApp::configure_video_types()
         std::cerr << "Video is not enabled" << std::endl;
         return ReturnStatus::failure;
     }
-    auto video_settings = std::make_unique<SMPTE_2110_20_MediaSettings>(*m_app_settings);
+    auto video_settings = std::make_shared<SMPTE_2110_20_MediaSettings>(*m_app_settings);
     return configure_media_type_helper(std::move(video_settings), "2110-20");
 }
 
@@ -315,7 +361,7 @@ ReturnStatus MediaReceiverApp::configure_audio_types()
         std::cerr << "Audio is not enabled" << std::endl;
         return ReturnStatus::failure;
     }
-    auto audio_settings = std::make_unique<SMPTE_2110_30_MediaSettings>(*m_app_settings);
+    auto audio_settings = std::make_shared<SMPTE_2110_30_MediaSettings>(*m_app_settings);
     return configure_media_type_helper(std::move(audio_settings), "2110-30");
 }
 
@@ -325,7 +371,7 @@ ReturnStatus MediaReceiverApp::configure_ancillary_types()
         std::cerr << "Ancillary is not enabled" << std::endl;
         return ReturnStatus::failure;
     }
-    auto ancillary_settings = std::make_unique<SMPTE_2110_40_MediaSettings>(*m_app_settings);
+    auto ancillary_settings = std::make_shared<SMPTE_2110_40_MediaSettings>(*m_app_settings);
     return configure_media_type_helper(std::move(ancillary_settings), "2110-40");
 }
 
@@ -336,7 +382,6 @@ ReturnStatus MediaReceiverApp::configure_smpte_standards_processing()
         return ReturnStatus::failure;
     }
     m_media_receiver_settings->smpte_standard_to_nodes.clear();
-    m_media_receiver_settings->smpte_standard_configs.clear();
     for (const auto& smpte_standard : m_media_receiver_settings->enabled_smpte_standards) {
         auto it = s_smpte_standard_config_map.find(smpte_standard);
         if (it == s_smpte_standard_config_map.end()) {
@@ -354,7 +399,7 @@ ReturnStatus MediaReceiverApp::configure_smpte_standards_processing()
 
 ReturnStatus MediaReceiverApp::initialize()
 {
-    ReturnStatus rc = ReceiverBaseApp::initialize();
+    ReturnStatus rc = ReceiverBaseApp<RTPReceiverIONodeSettings>::initialize();
     if (rc != ReturnStatus::success) {
         std::cerr << "Failed to initialize receiver base app" << std::endl;
         return rc;
@@ -397,7 +442,7 @@ ReturnStatus MediaReceiverApp::set_internal_media_essence_sinks()
 {
     for (size_t rx_idx = 0; rx_idx < m_app_settings->num_of_threads; rx_idx++) {
         const auto& node = m_media_receiver_settings->smpte_standard_to_nodes[rx_idx];
-        const MediaSettings& media_settings = node.first;
+        const MediaSettings& media_settings = *node.first;
 
         for (size_t stream_idx = 0; stream_idx < m_streams_per_thread[rx_idx]; stream_idx++) {
             auto default_sink = std::make_shared<NullEssenceSink>();
@@ -433,7 +478,7 @@ ReturnStatus MediaReceiverApp::set_media_essence_sink(
         std::cerr << "Error setting media essence sink, invalid stream index " << stream_index << std::endl;
         return ReturnStatus::failure;
     }
-    const MediaSettings& media_settings = m_media_receiver_settings->smpte_standard_to_nodes[thread_index].first;
+    const MediaSettings& media_settings = *m_media_receiver_settings->smpte_standard_to_nodes[thread_index].first;
     SMPTEStandard stream_smpte_standard = media_settings.get_smpte_standard();
     if (stream_smpte_standard != smpte_standard) {
         std::cerr << "Stream " << stream_index

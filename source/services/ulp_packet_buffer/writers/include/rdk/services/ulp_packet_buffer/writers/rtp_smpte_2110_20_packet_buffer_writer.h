@@ -51,11 +51,20 @@ public:
      * @brief: Destructor for RTP_SMPTE_2110_20_PacketBufferWriter.
      */
     virtual ~RTP_SMPTE_2110_20_PacketBufferWriter() = default;
+    /**
+     * @brief: Returns the number of packets needed for the next chunk.
+     *
+     * Returns the configured packets per chunk, or the packets left in the current
+     * media unit when fewer than a full chunk remain.
+     *
+     * @return: Number of packets for the next chunk.
+     */
+    size_t get_num_packets_for_next_chunk() const override;
 
 protected:
     /** Media unit tracking state */
     uint16_t m_current_line_number = 0;
-    uint16_t m_current_srd_offset = 0;
+    size_t m_current_pgroup_index_in_row = 0;
     uint8_t m_current_field_indicator = 0;
 
     /**

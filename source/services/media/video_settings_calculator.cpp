@@ -16,6 +16,7 @@
  * limitations under the License.
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -31,53 +32,62 @@
 
 using namespace rdk::services;
 
-using BytesPerPixelRatio = std::pair<uint32_t, uint32_t>;
-using VideoDepthPixelRatioMap =
-    std::unordered_map<VideoSampling, std::unordered_map<VideoBitDepth, BytesPerPixelRatio>>;
 /**
- * @brief: Map of video sampling formats to bytes-per-pixel ratios for each color bit depth.
- *
- * This map defines the pixel format characteristics by storing the ratio of bytes to pixels
- * for different video sampling types (RGB, YCbCr 4:4:4, YCbCr 4:2:2, YCbCr 4:2:0, KEY) and
- * video bit depths (8-bit, 10-bit, 12-bit). The ratio is expressed as a pair {bytes, pixels}
- * where the actual bytes-per-pixel value is calculated as bytes/pixels.
- *
- * The KEY sampling type is used for alpha channel in video.
- *
- * For example:
- * - RGB 8-bit: {3, 1} = 3 bytes per pixel (8 bits × 3 components ÷ 8 bits/byte)
- * - YCbCr 4:2:2 10-bit: {5, 2} = 2.5 bytes per pixel (10 bits × 2 pixels with shared chroma)
- * - KEY 10-bit: {4, 5} = 0.8 bytes per pixel (10 bits × 4 pixels)
- *
- * This is commonly referred to as the "pixel format stride" or "bytes per pixel" in video processing.
+ * @brief: Number of bytes, pixel columns, and pixel rows in one SMPTE ST 2110-20 pgroup.
  */
-const VideoDepthPixelRatioMap VIDEO_DEPTH_TO_PIXEL_RATIO = {
+struct PgroupGeometry
+{
+    uint32_t octets;
+    uint32_t columns;
+    uint32_t rows;
+};
+
+using VideoDepthPgroupGeometryMap =
+    std::unordered_map<VideoSampling, std::unordered_map<VideoBitDepth, PgroupGeometry>>;
+/**
+ * @brief: Map of video sampling formats to pgroup geometry for each color bit depth.
+ *
+ * Each entry is {octets, columns, rows}. Most pgroups cover one raster row.
+ * YCbCr 4:2:0 pgroups cover two consecutive rows, so their horizontal
+ * coverage must not be flattened into the total number of covered samples.
+ *
+ * The KEY sampling type is used for the alpha channel.
+ */
+const VideoDepthPgroupGeometryMap VIDEO_DEPTH_TO_PGROUP_GEOMETRY = {
     {VideoSampling::RGB,
-        {{VideoBitDepth::_8, {3, 1}},
-         {VideoBitDepth::_10, {15, 4}},
-         {VideoBitDepth::_12, {9, 2}}}},
+        {{VideoBitDepth::_8, {3, 1, 1}},
+         {VideoBitDepth::_10, {15, 4, 1}},
+         {VideoBitDepth::_12, {9, 2, 1}},
+         {VideoBitDepth::_16, {6, 1, 1}},
+         {VideoBitDepth::_16f, {6, 1, 1}}}},
     {VideoSampling::YCbCr_4_4_4,
-        {{VideoBitDepth::_8, {3, 1}},
-         {VideoBitDepth::_10, {15, 4}},
-         {VideoBitDepth::_12, {9, 2}}}},
+        {{VideoBitDepth::_8, {3, 1, 1}},
+         {VideoBitDepth::_10, {15, 4, 1}},
+         {VideoBitDepth::_12, {9, 2, 1}},
+         {VideoBitDepth::_16, {6, 1, 1}},
+         {VideoBitDepth::_16f, {6, 1, 1}}}},
     {VideoSampling::YCbCr_4_2_2,
-        {{VideoBitDepth::_8, {4, 2}},
-         {VideoBitDepth::_10, {5, 2}},
-         {VideoBitDepth::_12, {6, 2}}}},
+        {{VideoBitDepth::_8, {4, 2, 1}},
+         {VideoBitDepth::_10, {5, 2, 1}},
+         {VideoBitDepth::_12, {6, 2, 1}},
+         {VideoBitDepth::_16, {8, 2, 1}},
+         {VideoBitDepth::_16f, {8, 2, 1}}}},
     {VideoSampling::YCbCr_4_2_0,
-        {{VideoBitDepth::_8, {6, 4}},
-         {VideoBitDepth::_10, {15, 8}},
-         {VideoBitDepth::_12, {9, 4}}}},
+        {{VideoBitDepth::_8, {6, 2, 2}},
+         {VideoBitDepth::_10, {15, 4, 2}},
+         {VideoBitDepth::_12, {9, 2, 2}}}},
     {VideoSampling::KEY,
-        {{VideoBitDepth::_8, {1, 1}},
-         {VideoBitDepth::_10, {5, 4}},
-         {VideoBitDepth::_12, {3, 2}}}}
+        {{VideoBitDepth::_8, {1, 1, 1}},
+         {VideoBitDepth::_10, {5, 4, 1}},
+         {VideoBitDepth::_12, {3, 2, 1}},
+         {VideoBitDepth::_16, {2, 1, 1}},
+         {VideoBitDepth::_16f, {2, 1, 1}}}}
 };
 
 bool ST_2110_20_MediaSettingsCalculator::is_bit_depth_supported(VideoSampling sampling, VideoBitDepth bit_depth)
 {
-    auto sampling_it = VIDEO_DEPTH_TO_PIXEL_RATIO.find(sampling);
-    if (sampling_it != VIDEO_DEPTH_TO_PIXEL_RATIO.end()) {
+    auto sampling_it = VIDEO_DEPTH_TO_PGROUP_GEOMETRY.find(sampling);
+    if (sampling_it != VIDEO_DEPTH_TO_PGROUP_GEOMETRY.end()) {
         return sampling_it->second.find(bit_depth) != sampling_it->second.end();
     }
     return false;
@@ -133,11 +143,29 @@ ReturnStatus ST_2110_20_MediaSettingsCalculator::calculate_media_settings()
 {
     auto& video_settings = m_media_settings;
 
+    if (!video_settings.enable_extended_video_formats) {
+        if (std::find(SUPPORTED_VIDEO_RESOLUTIONS.begin(), SUPPORTED_VIDEO_RESOLUTIONS.end(),
+            video_settings.resolution) == SUPPORTED_VIDEO_RESOLUTIONS.end()) {
+            std::cerr << "Error: Unsupported video resolution " << video_settings.resolution
+                      << " for this configuration\n";
+            return ReturnStatus::failure;
+        }
+        if (std::find(SUPPORTED_VIDEO_BIT_DEPTHS.begin(), SUPPORTED_VIDEO_BIT_DEPTHS.end(),
+            video_settings.bit_depth) == SUPPORTED_VIDEO_BIT_DEPTHS.end()) {
+            std::cerr << "Error: Unsupported video bit depth " << enum_to_string(video_settings.bit_depth)
+                      << " for this configuration\n";
+            return ReturnStatus::failure;
+        }
+    }
+
     if (!is_bit_depth_supported(video_settings.sampling_type, video_settings.bit_depth)) {
-        std::cerr << "Unsupported width/sampling/bit depth combination: " << video_settings.resolution.width
-            << " for sampling: " << enum_to_string(video_settings.sampling_type) << "\n";
+        std::cerr << "Error: Unsupported bit depth " << enum_to_string(video_settings.bit_depth)
+                  << " for " << enum_to_string(video_settings.sampling_type) << " sampling\n";
         return ReturnStatus::failure;
     }
+
+    const auto pgroup =
+        VIDEO_DEPTH_TO_PGROUP_GEOMETRY.at(video_settings.sampling_type).at(video_settings.bit_depth);
 
     if (video_settings.sampling_type == VideoSampling::YCbCr_4_2_0 &&
         video_settings.video_scan_type == VideoScanType::Interlaced) {
@@ -146,68 +174,122 @@ ReturnStatus ST_2110_20_MediaSettingsCalculator::calculate_media_settings()
         return ReturnStatus::failure;
     }
 
-    auto bytes_per_pixel_ratio = VIDEO_DEPTH_TO_PIXEL_RATIO.at(video_settings.sampling_type).at(video_settings.bit_depth);
-    uint32_t bytes_in_pgroup = bytes_per_pixel_ratio.first;
-    uint32_t pixels_in_pgroup = bytes_per_pixel_ratio.second;
-    uint32_t pgroups_in_line = (video_settings.resolution.width + pixels_in_pgroup - 1) / pixels_in_pgroup;
+    if (video_settings.resolution.width > MAX_ST_2110_20_VIDEO_DIMENSION ||
+        video_settings.resolution.height > MAX_ST_2110_20_VIDEO_DIMENSION) {
+        std::cerr << "Error: Invalid resolution " << video_settings.resolution
+                  << ": width and height must each be at most " << MAX_ST_2110_20_VIDEO_DIMENSION << "\n";
+        return ReturnStatus::failure;
+    }
 
-    video_settings.bytes_per_media_unit = bytes_in_pgroup * pgroups_in_line * video_settings.resolution.height;
+    /* A media unit must hold whole pgroup rows. */
+    if (video_settings.resolution.height % pgroup.rows != 0) {
+        std::cerr << "Error: Invalid resolution " << video_settings.resolution << " for "
+                  << enum_to_string(video_settings.sampling_type) << " "
+                  << enum_to_string(video_settings.video_scan_type)
+                  << " video: height must be a multiple of " << pgroup.rows << "\n";
+        return ReturnStatus::failure;
+    }
+
+    /* Current field handling assumes equal-height fields. */
+    if (video_settings.video_scan_type == VideoScanType::Interlaced &&
+        video_settings.resolution.height % 2 != 0) {
+        std::cerr << "Error: Unsupported interlaced resolution " << video_settings.resolution
+                  << ": the current sender requires equal-height fields (even frame height)\n";
+        return ReturnStatus::failure;
+    }
+
+    const uint32_t bytes_in_pgroup = pgroup.octets;
+    const uint32_t pixel_columns_in_pgroup = pgroup.columns;
+    const uint32_t pgroups_in_pgroup_row =
+        (video_settings.resolution.width + pixel_columns_in_pgroup - 1) / pixel_columns_in_pgroup;
+    const uint32_t pgroup_rows_in_frame = video_settings.resolution.height / pgroup.rows;
+
+    video_settings.bytes_per_media_unit =
+        static_cast<size_t>(bytes_in_pgroup) * pgroups_in_pgroup_row * pgroup_rows_in_frame;
+
+    const size_t protocol_header_size = RTP_ST_2110_20_SINGLE_SRD_HEADER_SIZE;
+    const size_t max_raw_payload = max_raw_media_bytes(protocol_header_size);
 
     uint32_t pgroups_in_packet = 1; /* Non-zero initialization for Coverity to avoid a false "divide by zero" error */
-    for (uint32_t pkt_cnt = 1; pkt_cnt <= pgroups_in_line; pkt_cnt++) {
-        if (pgroups_in_line % pkt_cnt != 0) {
+    for (uint32_t pkt_cnt = 1; pkt_cnt <= pgroups_in_pgroup_row; pkt_cnt++) {
+        if (pgroups_in_pgroup_row % pkt_cnt != 0) {
             continue;
         }
-        /* We get here at least once, e.g. when pkt_cnt == pgroups_in_line, and pgroups_in_packet will be > 0 */
-        pgroups_in_packet = pgroups_in_line / pkt_cnt;
-        if (pgroups_in_packet * bytes_in_pgroup <= MediaSettings::MAX_PAYLOAD_SIZE) {
+        /* At pkt_cnt == pgroups_in_pgroup_row, pgroups_in_packet is always non-zero. */
+        pgroups_in_packet = pgroups_in_pgroup_row / pkt_cnt;
+        if (static_cast<size_t>(pgroups_in_packet) * bytes_in_pgroup <= max_raw_payload) {
             break;
         }
     }
 
-    video_settings.packets_in_line = pgroups_in_line / pgroups_in_packet;
-    video_settings.packet_payload_size = static_cast<uint16_t>(pgroups_in_packet * bytes_in_pgroup + RTP_ST_2110_20_SINGLE_SRD_HEADER_SIZE);
-
-    video_settings.protocol_header_size = RTP_ST_2110_20_SINGLE_SRD_HEADER_SIZE;
-    video_settings.raw_packet_payload_size = static_cast<uint16_t>(pgroups_in_packet * bytes_in_pgroup);
-    if (video_settings.header_data_split) {
-        video_settings.packet_app_header_size = RTP_ST_2110_20_SINGLE_SRD_HEADER_SIZE;
-        video_settings.packet_payload_size -= RTP_ST_2110_20_SINGLE_SRD_HEADER_SIZE;
+    const size_t raw_payload_size = static_cast<size_t>(pgroups_in_packet) * bytes_in_pgroup;
+    if (!fits_standard_udp_size(protocol_header_size, raw_payload_size)) {
+        std::cerr << "Error: Video UDP datagram size ("
+                  << (UDP_HEADER_SIZE + protocol_header_size + raw_payload_size)
+                  << " bytes) exceeds ST 2110-10 Standard UDP Size Limit ("
+                  << STANDARD_UDP_SIZE_LIMIT << " bytes)" << std::endl;
+        return ReturnStatus::failure;
     }
 
-    video_settings.pixels_per_packet = static_cast<uint16_t>(pgroups_in_packet * pixels_in_pgroup);
-    video_settings.packets_in_media_unit = static_cast<uint32_t>(video_settings.packets_in_line * video_settings.resolution.height);
+    video_settings.packets_in_pgroup_row = pgroups_in_pgroup_row / pgroups_in_packet;
+    video_settings.protocol_header_size = static_cast<uint16_t>(protocol_header_size);
+    video_settings.raw_packet_payload_size = static_cast<uint16_t>(raw_payload_size);
+    video_settings.packet_payload_size = static_cast<uint16_t>(
+        video_settings.raw_packet_payload_size + video_settings.protocol_header_size);
+    if (video_settings.header_data_split) {
+        video_settings.packet_app_header_size = video_settings.protocol_header_size;
+        video_settings.packet_payload_size -= video_settings.protocol_header_size;
+    }
+
+    video_settings.pgroups_in_pgroup_row = pgroups_in_pgroup_row;
+    video_settings.pgroups_in_packet = pgroups_in_packet;
+    video_settings.pixel_columns_in_pgroup = static_cast<uint16_t>(pixel_columns_in_pgroup);
+    video_settings.pixel_rows_in_pgroup = static_cast<uint8_t>(pgroup.rows);
+    video_settings.packets_in_media_unit = static_cast<uint32_t>(
+        video_settings.packets_in_pgroup_row * pgroup_rows_in_frame);
     video_settings.media_unit_time_interval_ns = rational_cast<double>(NS_IN_SEC / video_settings.frame_rate);
-    video_settings.lines_in_frame_field = video_settings.resolution.height;
+    video_settings.lines_in_media_unit = video_settings.resolution.height;
     video_settings.ticks_per_media_unit = video_settings.sample_rate / video_settings.frame_rate;
 
     if (video_settings.video_scan_type == VideoScanType::Interlaced) {
         video_settings.packets_in_media_unit /= 2;
-        video_settings.lines_in_frame_field /= 2;
+        video_settings.lines_in_media_unit /= 2;
         video_settings.media_unit_time_interval_ns /= 2;
         video_settings.ticks_per_media_unit /= 2;
         video_settings.bytes_per_media_unit /= 2;
     }
 
-    bool chunk_size_applied = false;
+    if (video_settings.packets_in_media_unit == 0) {
+        std::cerr << "Error: Resolution " << video_settings.resolution.width << "x"
+                  << video_settings.resolution.height << " holds no complete pgroup row\n";
+        return ReturnStatus::failure;
+    }
+
+    /* A chunk beyond the media unit only reserves memory that no packet can reach. */
+    if (video_settings.packets_in_chunk > video_settings.packets_in_media_unit) {
+        std::cerr << "Warning: Custom chunk size (" << video_settings.packets_in_chunk
+            << ") is reduced to the packets in media unit ("
+            << video_settings.packets_in_media_unit << ")" << std::endl;
+        video_settings.packets_in_chunk = video_settings.packets_in_media_unit;
+    }
+
     if (video_settings.packets_in_chunk) {
-        if (video_settings.packets_in_media_unit % video_settings.packets_in_chunk == 0) {
-            chunk_size_applied = true;
-            std::cout << "Using custom chunk size: " << video_settings.packets_in_chunk << std::endl;
-        } else {
-            std::cout << "Custom chunk size (" << video_settings.packets_in_chunk
-                << ") is ignored: must be divisor of packets in media unit ("
-                << video_settings.packets_in_media_unit << ")" << std::endl;
-        }
+        std::cout << "Using custom chunk size: " << video_settings.packets_in_chunk << std::endl;
+    } else {
+        constexpr size_t max_pgroup_rows_in_chunk = 4;
+        const size_t pgroup_rows_in_media_unit =
+            video_settings.packets_in_media_unit / video_settings.packets_in_pgroup_row;
+        const size_t pgroup_rows_in_chunk = std::min({ max_pgroup_rows_in_chunk, pgroup_rows_in_media_unit,
+            MAX_DEFAULT_PACKETS_IN_CHUNK / video_settings.packets_in_pgroup_row });
+        /* A single pgroup row above the chunk limit is split across chunks. */
+        video_settings.packets_in_chunk = pgroup_rows_in_chunk ?
+            pgroup_rows_in_chunk * video_settings.packets_in_pgroup_row :
+            std::min<size_t>(video_settings.packets_in_media_unit, MAX_DEFAULT_PACKETS_IN_CHUNK);
     }
 
-    if (!chunk_size_applied) {
-        constexpr size_t lines_in_chunk = 4;
-        video_settings.packets_in_chunk = lines_in_chunk * video_settings.packets_in_line;
-    }
-
+    /* The final chunk of a media unit holds the remainder, its reserved slots stay empty. */
     video_settings.chunks_in_media_unit =
-        static_cast<size_t>(std::ceil(video_settings.packets_in_media_unit / static_cast<double>(video_settings.packets_in_chunk)));
+        (video_settings.packets_in_media_unit + video_settings.packets_in_chunk - 1) / video_settings.packets_in_chunk;
     video_settings.chunks_in_mem_block = video_settings.media_units_in_mem_block * video_settings.chunks_in_media_unit;
     video_settings.packets_in_mem_block = video_settings.chunks_in_mem_block * video_settings.packets_in_chunk;
 

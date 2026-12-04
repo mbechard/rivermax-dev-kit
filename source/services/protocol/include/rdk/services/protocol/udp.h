@@ -48,13 +48,6 @@ struct UDPHeader
 
 #pragma pack(pop)
 
-// ============================================================================
-// UDP PROTOCOL CONSTANTS
-// ============================================================================
-
-/** UDP header size in bytes (always 8). */
-constexpr size_t UDP_HEADER_SIZE = 8;
-
 } // namespace services
 } // namespace rdk
 

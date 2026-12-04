@@ -89,6 +89,7 @@ struct AppSettings
     bool dynamic_media_file_load;
     rmx_input_stream_params_type rx_stream_type;
     bool non_blocking_run;
+    bool allocate_extra_stream_buffers;
 public:
     /**
      * @brief: Default destructor.

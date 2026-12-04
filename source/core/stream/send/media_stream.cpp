@@ -16,6 +16,7 @@
  * limitations under the License.
  */
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <iostream>
@@ -172,6 +173,18 @@ ReturnStatus MediaStreamMemBlockset::set_block_layout(size_t idx, uint16_t data_
     return ReturnStatus::success;
 }
 
+void MediaStreamMemBlockset::build_block_layout(std::vector<uint16_t>& sizes,
+    const MediaSettings& settings, uint16_t size_per_packet)
+{
+    const size_t reserved_packets_in_media_unit = settings.chunks_in_media_unit * settings.packets_in_chunk;
+
+    sizes.assign(settings.media_units_in_mem_block * reserved_packets_in_media_unit, 0);
+    for (size_t media_unit = 0; media_unit < settings.media_units_in_mem_block; ++media_unit) {
+        std::fill_n(sizes.begin() + media_unit * reserved_packets_in_media_unit,
+            settings.packets_in_media_unit, size_per_packet);
+    }
+}
+
 MediaSendStream::MediaSendStream(const MediaStreamSettings& settings) :
     ISendStream(settings.m_src_addresses),
     m_stream_settings(settings)
@@ -193,7 +206,7 @@ ReturnStatus MediaSendStream::initialize_memory_layout()
 }
 
 ReturnStatus MediaSendStream::determine_memory_layout(
-    HeaderPayloadMemoryLayoutRequest& memory_layout_request) const
+    StreamMemoryLayoutRequest& memory_layout_request) const
 {
     return ReturnStatus::success;
 }
@@ -284,7 +297,7 @@ ReturnStatus MediaSendStream::blocking_get_next_chunk(MediaChunk& chunk, size_t 
 
     do {
         status = get_next_chunk(chunk);
-    } while (unlikely(status == ReturnStatus::no_free_chunks && retries--));
+    } while (unlikely(status == ReturnStatus::no_free_chunks && retries-- && !m_stop_requested.load()));
 
     return status;
 }
@@ -300,7 +313,7 @@ ReturnStatus MediaSendStream::blocking_commit_chunk(MediaChunk& chunk, uint64_t 
 
     do {
         status = commit_chunk(chunk, time);
-    } while (unlikely(status == ReturnStatus::hw_send_queue_full && retries--));
+    } while (unlikely(status == ReturnStatus::hw_send_queue_full && retries-- && !m_stop_requested.load()));
 
     return status;
 }

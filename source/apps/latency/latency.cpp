@@ -112,49 +112,76 @@ ReturnStatus LatencyCLISettingsBuilder::add_cli_options(LatencySettings& setting
         std::cerr << "CLI parser manager is not initialized" << std::endl;
         return ReturnStatus::failure;
     }
-    m_cli_parser_manager->add_option(CLIOptStr::LOCAL_IP);
-    m_cli_parser_manager->add_option(CLIOptStr::DST_IP)->
-            description("Send stream destination IP");
-    m_cli_parser_manager->add_option(CLIOptStr::DST_PORT)->
-            description("Send stream destination port");
-    auto parser = m_cli_parser_manager->get_parser();
-    parser->add_option("-r,--receive-ip", settings.receive_ip,
-                       "Receive stream destination IP", true)->
-                       check(CLI::ValidIPV4);
-    parser->add_option("-o,--receive-port", settings.receive_port,
-                       "Receive stream destination port", true)->
-                       check(CLI::Range(MIN_PORT, MAX_PORT));
-    parser->add_option("-m,--measure", settings.measure_interval_sec,
-                       "Measurement interval, sec", true)->
-                       check(CLI::PositiveNumber);
-    parser->add_flag("-c,--client", settings.client,
-                     "Operate as client, if not specified - operate as server");
-    parser->add_flag("--disable-ts", settings.disable_ts,
-                     "Disable processing of realtime completion timestamps");
-    parser->add_flag("--disable-percent", settings.disable_percentile,
-                     "Disable percentile calculation");
-    m_cli_parser_manager->add_option(CLIOptStr::VIDEO_RESOLUTION)
-        ->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::VIDEO_FRAME_RATE)
-        ->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    parser->add_option("--mode", settings.latency_mode,
-                       "Latency measurement mode", true)->
-                       transform(CLI::Transformer(oper_modes));
-    m_cli_parser_manager->add_option(CLIOptStr::PAYLOAD_SIZE);
-    m_cli_parser_manager->add_option(CLIOptStr::CHUNKS);
-    m_cli_parser_manager->add_option(CLIOptStr::PACKETS);
-    m_cli_parser_manager->add_option(CLIOptStr::SLEEP_US)->
-            description("Sleep duration in microsecond between latency measurement iterations");
-    m_cli_parser_manager->add_option(CLIOptStr::INTERNAL_CORE);
-    m_cli_parser_manager->add_option(CLIOptStr::APPLICATION_CORE);
-    m_cli_parser_manager->add_option(CLIOptStr::ALLOCATOR_TYPE);
-#ifdef CUDA_ENABLED
-    m_cli_parser_manager->add_option(CLIOptStr::GPU_ID);
-    m_cli_parser_manager->add_option(CLIOptStr::LOCK_GPU_CLOCKS);
-#endif
-    m_cli_parser_manager->add_option(CLIOptStr::VERBOSE);
 
-    return ReturnStatus::success;
+    ReturnStatus rc = ReturnStatus::success;
+
+    // Adds a CLI option and records a failure if it could not be registered.
+    auto add_option = [&](const std::string& option_name) -> CLI::Option* {
+        auto* option = m_cli_parser_manager->add_option(option_name);
+        if (option == nullptr) {
+            rc = ReturnStatus::failure;
+        }
+        return option;
+    };
+
+    auto add_grouped_option = [&](const std::string& option_name, const std::string& group) {
+        if (auto* option = add_option(option_name)) {
+            option->group(group);
+        }
+    };
+
+    try {
+        add_option(CLIOptStr::LOCAL_IP);
+        if (auto* option = add_option(CLIOptStr::DST_IP)) {
+            option->description("Send stream destination IP");
+        }
+        if (auto* option = add_option(CLIOptStr::DST_PORT)) {
+            option->description("Send stream destination port");
+        }
+        auto parser = m_cli_parser_manager->get_parser();
+        parser->add_option("-r,--receive-ip", settings.receive_ip,
+                           "Receive stream destination IP", true)->
+                           check(CLI::ValidIPV4);
+        parser->add_option("-o,--receive-port", settings.receive_port,
+                           "Receive stream destination port", true)->
+                           check(CLI::Range(MIN_PORT, MAX_PORT));
+        parser->add_option("-m,--measure", settings.measure_interval_sec,
+                           "Measurement interval, sec", true)->
+                           check(CLI::PositiveNumber);
+        parser->add_flag("-c,--client", settings.client,
+                         "Operate as client, if not specified - operate as server");
+        parser->add_flag("--disable-ts", settings.disable_ts,
+                         "Disable processing of realtime completion timestamps");
+        parser->add_flag("--disable-percent", settings.disable_percentile,
+                         "Disable percentile calculation");
+        if (auto* option = add_option(CLIOptStr::VIDEO_RESOLUTION)) {
+            option->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+            option->check(CLI::IsMember(SUPPORTED_VIDEO_RESOLUTIONS).description(""));
+        }
+        add_grouped_option(CLIOptStr::VIDEO_FRAME_RATE, CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+        parser->add_option("--mode", settings.latency_mode,
+                           "Latency measurement mode", true)->
+                           transform(CLI::Transformer(oper_modes));
+        add_option(CLIOptStr::PAYLOAD_SIZE);
+        add_option(CLIOptStr::CHUNKS);
+        add_option(CLIOptStr::PACKETS);
+        if (auto* option = add_option(CLIOptStr::SLEEP_US)) {
+            option->description("Sleep duration in microsecond between latency measurement iterations");
+        }
+        add_option(CLIOptStr::INTERNAL_CORE);
+        add_option(CLIOptStr::APPLICATION_CORE);
+        add_option(CLIOptStr::ALLOCATOR_TYPE);
+#ifdef CUDA_ENABLED
+        add_option(CLIOptStr::GPU_ID);
+        add_option(CLIOptStr::LOCK_GPU_CLOCKS);
+#endif
+        add_option(CLIOptStr::VERBOSE);
+    } catch (const CLI::Error& error) {
+        std::cerr << "Failed to register CLI options: " << error.what() << std::endl;
+        return ReturnStatus::failure;
+    }
+
+    return rc;
 }
 
 LatencyApp::LatencyApp(std::unique_ptr<ISettingsBuilder<LatencySettings>> settings_builder) :
@@ -222,7 +249,47 @@ LatencyMode LatencyApp::get_latency_mode()
     return m_latency_settings->latency_mode;
 }
 
-ReturnStatus LatencyApp::run()
+/* The only node id this single-node app accepts. */
+static constexpr size_t LATENCY_IO_NODE_ID = 0;
+
+std::vector<LatencyIONodeSettings> LatencyApp::get_io_nodes_settings() const
+{
+    if (!m_io_node) {
+        return {};
+    }
+    return { m_io_node->get_settings() };
+}
+
+void LatencyApp::stop_io_nodes() noexcept
+{
+    if (m_io_node) {
+        m_io_node->stop();
+    }
+}
+
+size_t LatencyApp::num_io_nodes() const
+{
+    return m_io_node ? 1 : 0;
+}
+
+ReturnStatus LatencyApp::stop_io_node(size_t id)
+{
+    if (!m_io_node || id != LATENCY_IO_NODE_ID) {
+        return ReturnStatus::failure;
+    }
+    m_io_node->stop();
+    return ReturnStatus::success;
+}
+
+ReturnStatus LatencyApp::await_io_node(size_t id, std::chrono::nanoseconds timeout) const
+{
+    if (!m_io_node || id != LATENCY_IO_NODE_ID) {
+        return ReturnStatus::failure;
+    }
+    return m_io_node->await(timeout);
+}
+
+ReturnStatus LatencyApp::do_work()
 {
     if (m_obj_init_status != ReturnStatus::obj_init_success) {
         return m_obj_init_status;
@@ -254,8 +321,9 @@ ReturnStatus LatencyApp::set_rivermax_clock()
 ReturnStatus LatencyApp::initialize_threads()
 {
     ReturnStatus rc = ReturnStatus::success;
-    LatencyNodeSettings node_settings;
-    node_settings.app = m_app_settings;
+    LatencyIONodeSettings node_settings;
+    node_settings.id = LATENCY_IO_NODE_ID;
+    node_settings.app_settings = m_app_settings;
     node_settings.receive_ip = m_latency_settings->receive_ip;
     node_settings.receive_port = m_latency_settings->receive_port;
     node_settings.client_mode = m_latency_settings->client;
@@ -298,7 +366,7 @@ ReturnStatus LatencyApp::initialize_threads()
             break;
         case LatencyMode::Media:
             m_app_settings->ref_clk_is_ptp = true;
-            m_media_settings = std::make_unique<SMPTE_2110_20_MediaSettings>(*m_app_settings);
+            m_media_settings = std::make_shared<SMPTE_2110_20_MediaSettings>(*m_app_settings);
             m_media_settings->media_units_in_mem_block =
                 MediaSettings::MIN_MEDIA_UNITS_FOR_SIMULTANEOUS_TX_AND_FILLUP;
 
@@ -308,20 +376,19 @@ ReturnStatus LatencyApp::initialize_threads()
                           << std::endl;
                 return rc;
             }
+            node_settings.media_settings = m_media_settings;
             if (m_latency_settings->client) {
                 if (m_app_settings->num_of_packets_in_chunk != LatencySettings::DEFAULT_NUM_OF_PACKETS_IN_CHUNK) {
                     m_app_settings->num_of_packets_in_chunk_specified = true;
                 }
                 m_io_node = std::unique_ptr<LatencyIONode>(
                         new MediaTxIONode(node_settings,
-                                          *m_media_settings,
                                           m_header_allocator->get_memory_utils(),
                                           m_payload_allocator->get_memory_utils(),
                                           LatencyApp::get_time_ns));
             } else {
                 m_io_node = std::unique_ptr<LatencyIONode>(
                         new MediaRxIONode(node_settings,
-                                          *m_media_settings,
                                           m_header_allocator->get_memory_utils(),
                                           m_payload_allocator->get_memory_utils(),
                                           LatencyApp::get_time_ns));
@@ -351,10 +418,10 @@ void* LatencyApp::allocate_and_align_payload(size_t size)
 
 ReturnStatus LatencyApp::allocate_app_memory()
 {
-    size_t tx_header_size;
-    size_t tx_payload_size;
-    size_t rx_header_size;
-    size_t rx_payload_size;
+    size_t tx_header_size = 0;
+    size_t tx_payload_size = 0;
+    size_t rx_header_size = 0;
+    size_t rx_payload_size = 0;
 
     if (m_io_node->query_memory_size(tx_header_size, tx_payload_size,
                                      rx_header_size, rx_payload_size) != ReturnStatus::success) {
@@ -481,7 +548,7 @@ void LatencyApp::distribute_memory_for_streams()
 uint64_t LatencyApp::get_time_ns(void* context)
 {
     NOT_IN_USE(context);
-    uint64_t time_ns;
+    uint64_t time_ns = 0;
     if (rmx_get_time(RMX_TIME_PTP, &time_ns) != RMX_OK) {
         return 0;
     }

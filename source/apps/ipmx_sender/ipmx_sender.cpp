@@ -16,8 +16,6 @@
  * limitations under the License.
  */
 
-#include "rt_threads.h"
-
 #include "rdk/facade.h"
 #include "rdk/apps/ipmx_sender/ipmx_sender.h"
 #include "rdk/services/sdp/sdp_common_descriptions.h"
@@ -39,36 +37,19 @@ void IPMXSenderSettings::init_default_values()
 
 ReturnStatus IPMXSenderSettingsValidator::validate(const IPMXSenderSettings& settings) const
 {
-    if (settings.local_ips.empty() && settings.local_ip.empty()) {
-        std::cerr << "At least one local IP must be specified" << std::endl;
+    if (settings.local_ip.empty()) {
+        std::cerr << "A local IP must be specified" << std::endl;
         return ReturnStatus::failure;
     }
-    if (!settings.local_ips.empty() && !settings.local_ip.empty()) {
-        std::cerr << "Cannot set both a single local IP and a local IP list" << std::endl;
-        return ReturnStatus::failure;
-    }
-    if (settings.local_ips.size() > rdk::RivermaxDevKitFacade::get_max_redundant_streams()) {
-        std::cerr << "Up to " << rdk::RivermaxDevKitFacade::get_max_redundant_streams()
-                  << " local IP addresses are supported" << std::endl;
-        return ReturnStatus::failure;
-    }
-    if (settings.destination_ips.size() != settings.local_ips.size()) {
-        std::cerr << "Must be the same number of destination multicast IPs as number of local IPs" << std::endl;
-        return ReturnStatus::failure;
-    }
-    if (settings.destination_ports.size() != settings.local_ips.size()) {
-        std::cerr << "Must be the same number of destination ports as number of local IPs" << std::endl;
-        return ReturnStatus::failure;
-    }
-    ReturnStatus rc = ValidatorUtils::validate_ip4_address(settings.local_ips);
+    ReturnStatus rc = ValidatorUtils::validate_ip4_address(settings.local_ip);
     if (rc != ReturnStatus::success) {
         return rc;
     }
-    rc = ValidatorUtils::validate_ip4_address(settings.destination_ips);
+    rc = ValidatorUtils::validate_ip4_address(settings.destination_ip);
     if (rc != ReturnStatus::success) {
         return rc;
     }
-    rc = ValidatorUtils::validate_ip4_port(settings.destination_ports);
+    rc = ValidatorUtils::validate_ip4_port(settings.destination_port);
     if (rc != ReturnStatus::success) {
         return rc;
     }
@@ -97,36 +78,60 @@ ReturnStatus IPMXSenderCLISettingsBuilder::add_cli_options(IPMXSenderSettings& s
         std::cerr << "CLI parser manager is not initialized" << std::endl;
         return ReturnStatus::failure;
     }
-    auto cli_option_ip = m_cli_parser_manager->add_option(CLIOptStr::LOCAL_IP);
-    auto cli_option_ips = m_cli_parser_manager->add_option(CLIOptStr::LOCAL_IPS);
-    cli_option_ip->excludes(cli_option_ips);
-    cli_option_ips->excludes(cli_option_ip);
-    m_cli_parser_manager->add_option(CLIOptStr::DST_IP)->needs(cli_option_ip);
-    m_cli_parser_manager->add_option(CLIOptStr::DST_IPS)->needs(cli_option_ips);
-    m_cli_parser_manager->add_option(CLIOptStr::DST_PORT)->needs(cli_option_ip);
-    m_cli_parser_manager->add_option(CLIOptStr::DST_PORTS)->needs(cli_option_ips);
-    m_cli_parser_manager->add_option(CLIOptStr::THREADS);
-    m_cli_parser_manager->add_option(CLIOptStr::STREAMS)->check(
-        StreamToThreadsValidator(settings.num_of_threads));
-    m_cli_parser_manager->add_option(CLIOptStr::VERBOSE);
-    m_cli_parser_manager->add_option(CLIOptStr::INTERNAL_CORE);
-    m_cli_parser_manager->add_option(CLIOptStr::APPLICATION_CORE);
-    m_cli_parser_manager->add_option(CLIOptStr::SLEEP);
-    m_cli_parser_manager->add_option(CLIOptStr::ALLOCATOR_TYPE);
-    auto parser = m_cli_parser_manager->get_parser();
-    m_cli_parser_manager->add_option(CLIOptStr::VIDEO_RESOLUTION)
-        ->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::VIDEO_FRAME_RATE)
-        ->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::VIDEO_SCAN_TYPE)
-        ->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    // TODO: move PTP flag to App
-    parser->add_flag("--ptp", settings.ref_clk_is_ptp,
-                     "Use NIC RTC as a PTP-synchronized Common Reference clock");
-    auto stats_enabled = m_cli_parser_manager->add_option(CLIOptStr::ENABLE_STATS_READER);
-    auto stats_core = m_cli_parser_manager->add_option(CLIOptStr::STATS_CORE)->needs(stats_enabled);
-    m_cli_parser_manager->add_option(CLIOptStr::STATS_SESSION_ID)->needs(stats_enabled);
-    return ReturnStatus::success;
+
+    ReturnStatus rc = ReturnStatus::success;
+
+    // Adds a CLI option and records a failure if it could not be registered.
+    auto add_option = [&](const std::string& option_name) -> CLI::Option* {
+        auto* option = m_cli_parser_manager->add_option(option_name);
+        if (option == nullptr) {
+            rc = ReturnStatus::failure;
+        }
+        return option;
+    };
+
+    auto add_grouped_option = [&](const std::string& option_name, const std::string& group) {
+        if (auto* option = add_option(option_name)) {
+            option->group(group);
+        }
+    };
+
+    try {
+        add_option(CLIOptStr::LOCAL_IP);
+        add_option(CLIOptStr::DST_IP);
+        add_option(CLIOptStr::DST_PORT);
+        add_option(CLIOptStr::THREADS);
+        if (auto* option = add_option(CLIOptStr::STREAMS)) {
+            option->check(StreamToThreadsValidator(settings.num_of_threads));
+        }
+        add_option(CLIOptStr::VERBOSE);
+        add_option(CLIOptStr::INTERNAL_CORE);
+        add_option(CLIOptStr::APPLICATION_CORE);
+        add_option(CLIOptStr::SLEEP);
+        add_option(CLIOptStr::ALLOCATOR_TYPE);
+        auto parser = m_cli_parser_manager->get_parser();
+        if (auto* option = add_option(CLIOptStr::VIDEO_RESOLUTION)) {
+            option->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+            option->check(CLI::IsMember(SUPPORTED_VIDEO_RESOLUTIONS).description(""));
+        }
+        add_grouped_option(CLIOptStr::VIDEO_FRAME_RATE, CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::VIDEO_SCAN_TYPE, CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+        // TODO: move PTP flag to App
+        parser->add_flag("--ptp", settings.ref_clk_is_ptp,
+                         "Use NIC RTC as a PTP-synchronized Common Reference clock");
+        auto* stats_enabled = add_option(CLIOptStr::ENABLE_STATS_READER);
+        if (auto* option = add_option(CLIOptStr::STATS_CORE)) {
+            option->needs(stats_enabled);
+        }
+        if (auto* option = add_option(CLIOptStr::STATS_SESSION_ID)) {
+            option->needs(stats_enabled);
+        }
+    } catch (const CLI::Error& error) {
+        std::cerr << "Failed to register CLI options: " << error.what() << std::endl;
+        return ReturnStatus::failure;
+    }
+
+    return rc;
 }
 
 IPMXSenderApp::IPMXSenderApp(std::unique_ptr<ISettingsBuilder<IPMXSenderSettings>> settings_builder) :
@@ -201,7 +206,38 @@ ReturnStatus IPMXSenderApp::post_load_settings()
     return ReturnStatus::success;
 }
 
-ReturnStatus IPMXSenderApp::run()
+std::vector<IPMXSenderIONodeSettings> IPMXSenderApp::get_io_nodes_settings() const
+{
+    std::vector<IPMXSenderIONodeSettings> settings;
+
+    settings.reserve(m_senders.size());
+    for (const auto& sender : m_senders) {
+        settings.push_back(sender->get_settings());
+    }
+    return settings;
+}
+
+void IPMXSenderApp::stop_io_nodes() noexcept
+{
+    BaseApp::stop_io_nodes(m_senders);
+}
+
+size_t IPMXSenderApp::num_io_nodes() const
+{
+    return m_senders.size();
+}
+
+ReturnStatus IPMXSenderApp::stop_io_node(size_t id)
+{
+    return BaseApp::stop_io_node(m_senders, id);
+}
+
+ReturnStatus IPMXSenderApp::await_io_node(size_t id, std::chrono::nanoseconds timeout) const
+{
+    return BaseApp::await_io_node(m_senders, id, timeout);
+}
+
+ReturnStatus IPMXSenderApp::do_work()
 {
     if (m_obj_init_status != ReturnStatus::obj_init_success) {
         return m_obj_init_status;
@@ -357,7 +393,7 @@ ReturnStatus IPMXSenderApp::configure_video_settings()
 
     m_ipmx_sender_settings->smpte_standard_to_nodes.clear();
 
-    auto video_settings = std::make_unique<SMPTE_2110_20_MediaSettings>(*m_app_settings);
+    auto video_settings = std::make_shared<SMPTE_2110_20_MediaSettings>(*m_app_settings);
     auto rc = video_settings->create_default_calculator(extra_ipmx_parameters);
     if (rc != ReturnStatus::success) {
         std::cerr << "Failed to create default calculator for 2110-20" << std::endl;
@@ -378,9 +414,8 @@ ReturnStatus IPMXSenderApp::configure_video_settings()
         } else {
             num_of_streams_in_cur_thread = min_number_streams_per_thread;
         }
-        m_ipmx_sender_settings->smpte_standard_to_nodes.emplace_back(*video_settings, num_of_streams_in_cur_thread);
+        m_ipmx_sender_settings->smpte_standard_to_nodes.emplace_back(video_settings, num_of_streams_in_cur_thread);
     }
-    m_ipmx_sender_settings->smpte_standard_configs.push_back(std::move(video_settings));
     return ReturnStatus::success;
 }
 
@@ -411,7 +446,7 @@ void IPMXSenderApp::initialize_sender_threads()
         } else {
             std::cerr << "Warning: CPU affinity for Sender " << sender_index <<
                          " is not set!!!" << std::endl;
-            sender_cpu_core = CPU_NONE;
+            sender_cpu_core = NO_CPU_AFFINITY;
         }
         auto src_address = TwoTupleFlow(
             sender_index,
@@ -435,7 +470,7 @@ size_t IPMXSenderApp::query_memory_size()
 {
     size_t app_mem_len = 0;
     for (auto& sender : m_senders) {
-        size_t tx_size;
+        size_t tx_size = 0;
         sender->query_memory_size(tx_size);
         app_mem_len += tx_size;
     }

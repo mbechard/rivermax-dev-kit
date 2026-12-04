@@ -76,8 +76,13 @@ struct Resolution
             std::string width_str = resolution.substr(0, x_position);
             std::string height_str = resolution.substr(x_position + 1);
             if (is_number(width_str) && is_number(height_str)) {
-                width = static_cast<uint16_t>(std::stoi(width_str));
-                height = static_cast<uint16_t>(std::stoi(height_str));
+                const unsigned long parsed_width = std::stoul(width_str);
+                const unsigned long parsed_height = std::stoul(height_str);
+                if (parsed_width > UINT16_MAX || parsed_height > UINT16_MAX) {
+                    throw std::out_of_range("Resolution dimensions exceed the 16-bit limit (65535)");
+                }
+                width = static_cast<uint16_t>(parsed_width);
+                height = static_cast<uint16_t>(parsed_height);
                 return;
             }
         }
@@ -195,6 +200,10 @@ constexpr size_t _2160_WIDTH = 3840;
 constexpr size_t _2160_HEIGHT = 2160;
 constexpr size_t _4320_WIDTH = 7680;
 constexpr size_t _4320_HEIGHT = 4320;
+/* UDP and ST 2110-10 size constants */
+constexpr size_t UDP_HEADER_SIZE = 8;
+constexpr size_t STANDARD_UDP_SIZE_LIMIT = 1460;
+constexpr size_t MAX_RTP_PACKET_SIZE = STANDARD_UDP_SIZE_LIMIT - UDP_HEADER_SIZE;
 /* RTP header constants */
 constexpr size_t RTP_HEADER_EXT_SEQ_NUM_SIZE = 2;
 constexpr size_t RTP_HEADER_SRD_MIN_SIZE = RTP_HEADER_EXT_SEQ_NUM_SIZE + 2;  // When first SRD length is 0
@@ -281,6 +290,33 @@ enum class SMPTEStandard
     Unknown
 };
 /**
+ * @brief: Maximum raw media octets that fit in a standard UDP datagram.
+ *
+ * @param [in] protocol_header_size: RTP (+ extensions / SRDs / anc header) size in octets.
+ *
+ * @return: Max raw media octets; 0 if the header is at or above the limit.
+ */
+constexpr size_t max_raw_media_bytes(size_t protocol_header_size)
+{
+    if (protocol_header_size > MAX_RTP_PACKET_SIZE) {
+        return 0;
+    }
+    return MAX_RTP_PACKET_SIZE - protocol_header_size;
+}
+/**
+ * @brief: Checks whether a media packet fits the ST 2110-10 Standard UDP Size Limit.
+ *
+ * @param [in] protocol_header_size: RTP (+ extensions / SRDs / anc header) size in octets.
+ * @param [in] raw_payload_size: Raw media payload size in octets.
+ *
+ * @return: True if the media packet fits the ST 2110-10 Standard UDP Size Limit, false otherwise.
+ */
+constexpr bool fits_standard_udp_size(size_t protocol_header_size, size_t raw_payload_size)
+{
+    return protocol_header_size <= MAX_RTP_PACKET_SIZE &&
+           raw_payload_size <= max_raw_media_bytes(protocol_header_size);
+}
+/**
  * @brief: Returns the default DSCP value for the given SMPTE standard.
  *
  * @param [in] standard: SMPTE standard.
@@ -304,6 +340,14 @@ const std::vector<VideoBitDepth> SUPPORTED_VIDEO_BIT_DEPTHS = {
     VideoBitDepth::_8,
     VideoBitDepth::_10,
     VideoBitDepth::_12
+};
+/* Video bit depths of the extended video formats */
+const std::vector<VideoBitDepth> EXTENDED_VIDEO_BIT_DEPTHS = {
+    VideoBitDepth::_8,
+    VideoBitDepth::_10,
+    VideoBitDepth::_12,
+    VideoBitDepth::_16,
+    VideoBitDepth::_16f
 };
 
 } // namespace services

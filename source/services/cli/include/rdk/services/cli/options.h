@@ -108,6 +108,7 @@ public:
     static const char* ALPHA_BIT_DEPTH;
     static const char* ENABLE_VIDEO;
     static const char* ENABLE_ALPHA;
+    static const char* ENABLE_EXTENDED_VIDEO_FORMATS;
     static const char* ENABLE_AUDIO;
     static const char* ENABLE_ANCILLARY;
     static const char* VIDEO_FILE;
@@ -120,6 +121,7 @@ public:
     static const char* ANCILLARY_TYPES;
     static const char* ANCILLARY_DATA_WORDS_COUNT;
     static const char* ENABLE_REDUNDANCY;
+    static const char* ALLOCATE_EXTRA_STREAM_BUFFERS;
 };
 /**
  * @brief: CLI groups string key.

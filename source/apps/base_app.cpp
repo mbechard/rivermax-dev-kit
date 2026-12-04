@@ -16,6 +16,7 @@
  * limitations under the License.
  */
 
+#include <chrono>
 #include <string>
 #include <cstring>
 
@@ -73,16 +74,13 @@ ReturnStatus BaseApp::initialize_memory_allocators()
         return ReturnStatus::failure;
     }
     AllocatorType allocator_type = alloc_type_iter->second;
-    AllocatorType header_allocator_type;
     AllocatorType payload_allocator_type;
     if (m_app_settings->gpu_id != INVALID_GPU_ID) {
-        header_allocator_type = allocator_type;
         payload_allocator_type = AllocatorType::GPU;
     } else {
-        header_allocator_type = allocator_type;
         payload_allocator_type = allocator_type;
     }
-    m_header_allocator = m_rivermax_dev_kit.get_memory_allocator(header_allocator_type, m_app_settings);
+    m_header_allocator = m_rivermax_dev_kit.get_memory_allocator(allocator_type, m_app_settings);
     if (m_header_allocator == nullptr) {
         std::cerr << "Failed to create header memory allocator" << std::endl;
         return ReturnStatus::failure;
@@ -90,6 +88,11 @@ ReturnStatus BaseApp::initialize_memory_allocators()
     m_payload_allocator = m_rivermax_dev_kit.get_memory_allocator(payload_allocator_type, m_app_settings);
     if (m_payload_allocator == nullptr) {
         std::cerr << "Failed to create payload memory allocator" << std::endl;
+        return ReturnStatus::failure;
+    }
+    m_auxiliary_allocator = m_rivermax_dev_kit.get_memory_allocator(allocator_type, m_app_settings);
+    if (m_auxiliary_allocator == nullptr) {
+        std::cerr << "Failed to create auxiliary memory allocator" << std::endl;
         return ReturnStatus::failure;
     }
     m_memory_utils = std::make_unique<IONodeMemoryUtils>(*m_header_allocator, *m_payload_allocator);
@@ -256,23 +259,36 @@ ReturnStatus BaseApp::configure_memory_layout()
     return ReturnStatus::success;
 }
 
+ReturnStatus BaseApp::await(std::chrono::nanoseconds timeout) const
+{
+    if (m_completed.load()) {
+        return ReturnStatus::success;
+    }
+    std::this_thread::sleep_for(timeout);
+    return m_completed.load() ? ReturnStatus::success : ReturnStatus::still_active;
+}
+
 ReturnStatus BaseApp::run_stats_reader()
 {
-    if (!is_run_stats_reader()) {
+    if (!is_run_stats_reader() || is_app_stop_requested()) {
         return ReturnStatus::success;
     }
 
-    m_stats_reader.reset(new StatisticsReader());
+    {
+        std::lock_guard<std::mutex> lock(m_stats_reader_mutex);
+        m_stats_reader = std::make_unique<StatisticsReader>();
+    }
 
     ReturnStatus rc = m_stats_reader->init_stats_reader();
     if (rc == ReturnStatus::failure) {
+        std::lock_guard<std::mutex> lock(m_stats_reader_mutex);
         m_stats_reader.reset();
         std::cerr << "Failed to run StatisticsReader\n"
                      "Ensure that the producer exists and that RIVERMAX_ENABLE_STATISTICS is set" << std::endl;
         return ReturnStatus::failure;
     }
 
-    if (m_app_settings->statistics_reader_core != INVALID_CORE_NUMBER) {
+    if (m_app_settings->statistics_reader_core != NO_CPU_AFFINITY) {
         m_stats_reader->set_cpu_core_affinity(m_app_settings->statistics_reader_core);
     }
     if (m_app_settings->session_id_stats != UINT_MAX) {
@@ -280,6 +296,9 @@ ReturnStatus BaseApp::run_stats_reader()
         m_stats_reader->set_session_id(m_app_settings->session_id_stats);
     }
 
+    if (is_app_stop_requested()) {
+        m_stats_reader->stop();
+    }
     m_threads.push_back(std::thread(std::ref(*m_stats_reader)));
     return ReturnStatus::success;
 }

@@ -21,7 +21,6 @@
 #include <unordered_map>
 
 #include "rdk/services/cli/options.h"
-#include "rt_threads.h"
 
 #include "rdk/facade.h"
 #include "rdk/apps/media_sender/media_sender.h"
@@ -30,6 +29,7 @@
 #include "rdk/services/media/media_settings_ancillary.h"
 #include "rdk/services/media/media_settings_audio.h"
 #include "rdk/services/media/media_settings_video.h"
+#include "rdk/services/protocol/ipv4.h"
 #include "rdk/services/sdp/sdp_defs.h"
 #include "rdk/services/utils/clock.h"
 #include "rdk/services/utils/defs.h"
@@ -45,7 +45,7 @@ void MediaSenderSettings::init_default_values()
     destination_ports = {DESTINATION_PORT_DEFAULT};
     media.frames_fields_in_mem_block = MediaSenderSettings::DEFAULT_FRAME_FIELDS_IN_MEM_BLOCK;
     media.resolution = { _1080_WIDTH, _1080_HEIGHT };
-    num_of_packets_in_chunk = get_default_packets_in_chunk(media.resolution);
+    num_of_packets_in_chunk = 0;
     setup_rivermax_clock = false;
 }
 
@@ -126,6 +126,27 @@ ReturnStatus MediaSenderSettingsValidator::validate(const MediaSenderSettings& s
                   << CLIOptStr::ENABLE_ANCILLARY << std::endl;
         return ReturnStatus::failure;
     }
+    if (settings.media.enable_video && !settings.media.enable_extended_video_formats) {
+        auto is_supported = [](const auto& values, const auto& value) {
+            return std::find(values.begin(), values.end(), value) != values.end();
+        };
+        if (!is_supported(SUPPORTED_VIDEO_RESOLUTIONS, settings.media.resolution)) {
+            std::cerr << "Error: Video resolution " << settings.media.resolution
+                      << " requires extended video formats" << std::endl;
+            return ReturnStatus::failure;
+        }
+        if (!is_supported(SUPPORTED_VIDEO_BIT_DEPTHS, settings.media.color_bit_depth)) {
+            std::cerr << "Error: Video bit depth " << enum_to_string(settings.media.color_bit_depth)
+                      << " requires extended video formats" << std::endl;
+            return ReturnStatus::failure;
+        }
+        if (settings.media.alpha_bit_depth != VideoBitDepth::Unknown &&
+            !is_supported(SUPPORTED_VIDEO_BIT_DEPTHS, settings.media.alpha_bit_depth)) {
+            std::cerr << "Error: Alpha bit depth " << enum_to_string(settings.media.alpha_bit_depth)
+                      << " requires extended video formats" << std::endl;
+            return ReturnStatus::failure;
+        }
+    }
     bool media_file_used = (!settings.video_file.empty() || !settings.audio_file.empty());
     bool valid_memory_strategy = settings.app_memory_alloc || settings.dynamic_media_file_load;
     if (media_file_used && !valid_memory_strategy) {
@@ -142,68 +163,98 @@ ReturnStatus MediaSenderCLISettingsBuilder::add_cli_options(MediaSenderSettings&
         std::cerr << "CLI parser manager is not initialized" << std::endl;
         return ReturnStatus::failure;
     }
-    m_cli_parser_manager->add_option(CLIOptStr::LOCAL_IPS)->required();
-    m_cli_parser_manager->add_option(CLIOptStr::DST_IPS);
-    m_cli_parser_manager->add_option(CLIOptStr::DST_PORTS);
-    m_cli_parser_manager->add_option(CLIOptStr::THREADS);
-    m_cli_parser_manager->add_option(CLIOptStr::STREAMS)->check(
-        StreamToThreadsValidator(settings.num_of_threads));
-    m_cli_parser_manager->add_option(CLIOptStr::VERBOSE);
-    m_cli_parser_manager->add_option(CLIOptStr::INTERNAL_CORE);
-    m_cli_parser_manager->add_option(CLIOptStr::APPLICATION_CORE);
-    m_cli_parser_manager->add_option(CLIOptStr::SLEEP);
-    auto hds = m_cli_parser_manager->add_option(CLIOptStr::HEADER_DATA_SPLIT);
-#ifdef CUDA_ENABLED
-    m_cli_parser_manager->add_option(CLIOptStr::GPU_ID)->needs(hds);
-    m_cli_parser_manager->add_option(CLIOptStr::LOCK_GPU_CLOCKS);
-#endif
-    auto stats_enabled = m_cli_parser_manager->add_option(CLIOptStr::ENABLE_STATS_READER);
-    auto stats_core = m_cli_parser_manager->add_option(CLIOptStr::STATS_CORE)->needs(stats_enabled);
-    m_cli_parser_manager->add_option(CLIOptStr::STATS_SESSION_ID)->needs(stats_enabled);
-    auto mem = m_cli_parser_manager->add_option(CLIOptStr::APP_MEMORY_ALLOC);
-    m_cli_parser_manager->add_option(CLIOptStr::ALLOCATOR_TYPE)->needs(mem);
-    m_cli_parser_manager->add_option(CLIOptStr::REGISTER_MEMORY)->needs(mem);
-    m_cli_parser_manager->add_option(CLIOptStr::ENABLE_REDUNDANCY);
-    m_cli_parser_manager->add_option(CLIOptStr::ENABLE_VIDEO)
-        ->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::ENABLE_ALPHA)
-        ->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::VIDEO_FILE)
-        ->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::DYNAMIC_FILE_LOADING);
-    m_cli_parser_manager->add_option(CLIOptStr::VIDEO_RESOLUTION)
-        ->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::VIDEO_FRAME_RATE)
-        ->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::VIDEO_SAMPLING)
-        ->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::VIDEO_SCAN_TYPE)
-        ->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::VIDEO_BIT_DEPTH)
-        ->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::ALPHA_BIT_DEPTH)
-        ->group(CLIGroupStr::VIDEO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::PACKETS);
-    m_cli_parser_manager->add_option(CLIOptStr::ENABLE_AUDIO)
-        ->group(CLIGroupStr::AUDIO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::AUDIO_FILE)
-        ->group(CLIGroupStr::AUDIO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::PTIME_US)
-        ->group(CLIGroupStr::AUDIO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::AUDIO_SAMPLING_RATE)
-        ->group(CLIGroupStr::AUDIO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::AUDIO_ENCODING)
-        ->group(CLIGroupStr::AUDIO_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::ENABLE_ANCILLARY)
-        ->group(CLIGroupStr::ANCILLARY_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::ANCILLARY_FILE)
-        ->group(CLIGroupStr::ANCILLARY_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::ANCILLARY_TYPES)
-        ->group(CLIGroupStr::ANCILLARY_FORMAT_OPTIONS);
-    m_cli_parser_manager->add_option(CLIOptStr::ANCILLARY_DATA_WORDS_COUNT)
-        ->group(CLIGroupStr::ANCILLARY_FORMAT_OPTIONS);
 
-    return ReturnStatus::success;
+    ReturnStatus rc = ReturnStatus::success;
+
+    // Adds a CLI option and records a failure if it could not be registered.
+    auto add_option = [&](const std::string& option_name) -> CLI::Option* {
+        auto* option = m_cli_parser_manager->add_option(option_name);
+        if (option == nullptr) {
+            rc = ReturnStatus::failure;
+        }
+        return option;
+    };
+
+    auto add_grouped_option = [&](const std::string& option_name, const std::string& group) {
+        auto* option = add_option(option_name);
+        if (option) {
+            option->group(group);
+        }
+        return option;
+    };
+    auto add_extended_video_format_option = [&](const std::string& option_name) {
+        if (auto* option = add_grouped_option(option_name, CLIGroupStr::VIDEO_FORMAT_OPTIONS)) {
+            option->description(option->get_description() + " (use --evf for extended)");
+        }
+    };
+
+    try {
+        if (auto* option = add_option(CLIOptStr::LOCAL_IPS)) {
+            option->required();
+        }
+        add_option(CLIOptStr::DST_IPS);
+        add_option(CLIOptStr::DST_PORTS);
+        add_option(CLIOptStr::THREADS);
+        if (auto* option = add_option(CLIOptStr::STREAMS)) {
+            option->check(StreamToThreadsValidator(settings.num_of_threads));
+        }
+        add_option(CLIOptStr::VERBOSE);
+        add_option(CLIOptStr::INTERNAL_CORE);
+        add_option(CLIOptStr::APPLICATION_CORE);
+        add_option(CLIOptStr::SLEEP);
+        auto* hds = add_option(CLIOptStr::HEADER_DATA_SPLIT);
+#ifdef CUDA_ENABLED
+        if (auto* option = add_option(CLIOptStr::GPU_ID)) {
+            if (hds != nullptr) {
+                option->needs(hds);
+            }
+        }
+        add_option(CLIOptStr::LOCK_GPU_CLOCKS);
+#else
+        NOT_IN_USE(hds);
+#endif
+        auto* stats_enabled = add_option(CLIOptStr::ENABLE_STATS_READER);
+        if (auto* option = add_option(CLIOptStr::STATS_CORE)) {
+            option->needs(stats_enabled);
+        }
+        if (auto* option = add_option(CLIOptStr::STATS_SESSION_ID)) {
+            option->needs(stats_enabled);
+        }
+        auto* mem = add_option(CLIOptStr::APP_MEMORY_ALLOC);
+        if (auto* option = add_option(CLIOptStr::ALLOCATOR_TYPE)) {
+            option->needs(mem);
+        }
+        if (auto* option = add_option(CLIOptStr::REGISTER_MEMORY)) {
+            option->needs(mem);
+        }
+        add_option(CLIOptStr::ENABLE_REDUNDANCY);
+        add_grouped_option(CLIOptStr::ENABLE_VIDEO, CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::ENABLE_ALPHA, CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::ENABLE_EXTENDED_VIDEO_FORMATS, CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::VIDEO_FILE, CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+        add_option(CLIOptStr::DYNAMIC_FILE_LOADING);
+        add_extended_video_format_option(CLIOptStr::VIDEO_RESOLUTION);
+        add_grouped_option(CLIOptStr::VIDEO_FRAME_RATE, CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::VIDEO_SAMPLING, CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::VIDEO_SCAN_TYPE, CLIGroupStr::VIDEO_FORMAT_OPTIONS);
+        add_extended_video_format_option(CLIOptStr::VIDEO_BIT_DEPTH);
+        add_extended_video_format_option(CLIOptStr::ALPHA_BIT_DEPTH);
+        add_option(CLIOptStr::PACKETS);
+        add_grouped_option(CLIOptStr::ENABLE_AUDIO, CLIGroupStr::AUDIO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::AUDIO_FILE, CLIGroupStr::AUDIO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::PTIME_US, CLIGroupStr::AUDIO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::AUDIO_SAMPLING_RATE, CLIGroupStr::AUDIO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::AUDIO_ENCODING, CLIGroupStr::AUDIO_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::ENABLE_ANCILLARY, CLIGroupStr::ANCILLARY_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::ANCILLARY_FILE, CLIGroupStr::ANCILLARY_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::ANCILLARY_TYPES, CLIGroupStr::ANCILLARY_FORMAT_OPTIONS);
+        add_grouped_option(CLIOptStr::ANCILLARY_DATA_WORDS_COUNT, CLIGroupStr::ANCILLARY_FORMAT_OPTIONS);
+    } catch (const CLI::Error& error) {
+        std::cerr << "Failed to register CLI options: " << error.what() << std::endl;
+        return ReturnStatus::failure;
+    }
+
+    return rc;
 }
 
 MediaSenderApp::MediaSenderApp(std::unique_ptr<ISettingsBuilder<MediaSenderSettings>> settings_builder) :
@@ -233,11 +284,18 @@ ReturnStatus MediaSenderApp::post_load_settings()
     if(m_app_settings->media.enable_ancillary) {
         m_media_sender_settings->enabled_smpte_standards.insert(SMPTEStandard::ST_2110_40);
     }
-    uint32_t default_packets_in_chunk = MediaSenderSettings::get_default_packets_in_chunk(
-        m_app_settings->media.resolution);
     m_app_settings->num_of_total_flows = m_app_settings->num_of_total_streams;
-    if (m_app_settings->num_of_packets_in_chunk != default_packets_in_chunk) {
+    // A requested chunk size wins, a known resolution brings its own, and the rest
+    // is left to the calculator, which derives one from the video geometry.
+    if (m_app_settings->num_of_packets_in_chunk) {
         m_app_settings->num_of_packets_in_chunk_specified = true;
+    } else {
+        auto default_packets_in_chunk = MediaSenderSettings::find_default_packets_in_chunk(
+            m_app_settings->media.resolution);
+        if (default_packets_in_chunk) {
+            m_app_settings->num_of_packets_in_chunk = *default_packets_in_chunk;
+            m_app_settings->num_of_packets_in_chunk_specified = true;
+        }
     }
     return ReturnStatus::success;
 }
@@ -304,7 +362,7 @@ ReturnStatus MediaSenderApp::initialize()
 ReturnStatus MediaSenderApp::initialize_memory_strategy()
 {
     auto base_memory_strategy = std::make_unique<BaseMemoryStrategy>(
-        *m_header_allocator, *m_payload_allocator,
+        *m_header_allocator, *m_payload_allocator, *m_auxiliary_allocator,
         *m_memory_utils,
         m_device_interfaces,
         m_num_paths_per_stream,
@@ -315,12 +373,46 @@ ReturnStatus MediaSenderApp::initialize_memory_strategy()
         base_memory_strategy->add_memory_subcomponent(sender);
     }
 
-    m_memory_strategy.reset(base_memory_strategy.release());
+    m_memory_strategy = std::move(base_memory_strategy);
 
     return ReturnStatus::success;
 }
 
-ReturnStatus MediaSenderApp::run()
+std::vector<MediaSenderIONodeSettings> MediaSenderApp::get_io_nodes_settings() const
+{
+    std::vector<MediaSenderIONodeSettings> settings;
+
+    settings.reserve(m_senders.size());
+    for (const auto& sender : m_senders) {
+        settings.push_back(sender->get_settings());
+    }
+    return settings;
+}
+
+void MediaSenderApp::stop_io_nodes() noexcept
+{
+    BaseApp::stop_io_nodes(m_senders);
+    if (m_synchronizer) {
+        m_synchronizer->stop();
+    }
+}
+
+size_t MediaSenderApp::num_io_nodes() const
+{
+    return m_senders.size();
+}
+
+ReturnStatus MediaSenderApp::stop_io_node(size_t id)
+{
+    return BaseApp::stop_io_node(m_senders, id);
+}
+
+ReturnStatus MediaSenderApp::await_io_node(size_t id, std::chrono::nanoseconds timeout) const
+{
+    return BaseApp::await_io_node(m_senders, id, timeout);
+}
+
+ReturnStatus MediaSenderApp::do_work()
 {
     if (m_obj_init_status != ReturnStatus::obj_init_success) {
         return m_obj_init_status;
@@ -340,13 +432,6 @@ ReturnStatus MediaSenderApp::run()
     }
 
     return ReturnStatus::success;
-}
-
-void MediaSenderApp::stop()
-{
-    for (auto& s : m_senders) {
-        s->stop();
-    }
 }
 
 ReturnStatus MediaSenderApp::set_rivermax_clock()
@@ -433,7 +518,7 @@ void MediaSenderApp::configure_network_flows()
 
 template<typename SettingsType>
 ReturnStatus MediaSenderApp::configure_media_type_helper(
-    std::unique_ptr<SettingsType> settings,
+    std::shared_ptr<SettingsType> settings,
     const std::string& smpte_standard_name)
 {
     size_t min_number_streams_per_thread =
@@ -455,9 +540,8 @@ ReturnStatus MediaSenderApp::configure_media_type_helper(
             num_of_streams_in_cur_thread = min_number_streams_per_thread;
         }
         m_media_sender_settings->smpte_standard_to_nodes.emplace_back(
-            *settings, num_of_streams_in_cur_thread);
+            settings, num_of_streams_in_cur_thread);
     }
-    m_media_sender_settings->smpte_standard_configs.push_back(std::move(settings));
 
     return ReturnStatus::success;
 }
@@ -468,18 +552,32 @@ ReturnStatus MediaSenderApp::configure_video_types()
         return ReturnStatus::failure;
     }
 
-    auto video_settings = std::make_unique<SMPTE_2110_20_MediaSettings>(*m_app_settings);
-    ReturnStatus rc = configure_media_type_helper(
-        std::move(video_settings), "2110-20");
+    auto warn_about_short_packets = [](const SMPTE_2110_20_MediaSettings& settings, const char* stream_type) {
+        /* ST 2110-20 advises avoiding IP datagrams under 1000 bytes. */
+        constexpr size_t small_ip_datagram_threshold = 1000;
+        const size_t ip_datagram_size = IPV4_MIN_HEADER_SIZE + UDP_HEADER_SIZE +
+            settings.protocol_header_size + settings.raw_packet_payload_size;
+        if (settings.packets_in_media_unit > 1 && ip_datagram_size < small_ip_datagram_threshold) {
+            std::cerr << "Warning: current packetization produces small IP datagrams ("
+                      << ip_datagram_size << " bytes) for this " << stream_type
+                      << std::endl;
+        }
+    };
+
+    auto video_settings = std::make_shared<SMPTE_2110_20_MediaSettings>(*m_app_settings);
+    ReturnStatus rc = configure_media_type_helper(video_settings, "2110-20");
     if (rc != ReturnStatus::success) {
         return rc;
     }
+    warn_about_short_packets(*video_settings, "2110-20 video");
 
     if (m_app_settings->media.alpha_bit_depth != VideoBitDepth::Unknown) {
-        auto alpha_settings = std::make_unique<SMPTE_2110_20_MediaSettings>(
+        auto alpha_settings = std::make_shared<SMPTE_2110_20_MediaSettings>(
             *m_app_settings, true);
-        rc = configure_media_type_helper(
-            std::move(alpha_settings), "2110-20 alpha/key");
+        rc = configure_media_type_helper(alpha_settings, "2110-20 alpha/key");
+        if (rc == ReturnStatus::success) {
+            warn_about_short_packets(*alpha_settings, "2110-20 alpha/key");
+        }
     }
 
     return rc;
@@ -491,7 +589,7 @@ ReturnStatus MediaSenderApp::configure_audio_types()
         return ReturnStatus::failure;
     }
 
-    auto audio_settings = std::make_unique<SMPTE_2110_30_MediaSettings>(*m_app_settings);
+    auto audio_settings = std::make_shared<SMPTE_2110_30_MediaSettings>(*m_app_settings);
     return configure_media_type_helper(
         std::move(audio_settings), "2110-30 audio");
 }
@@ -502,7 +600,7 @@ ReturnStatus MediaSenderApp::configure_ancillary_types()
         return ReturnStatus::failure;
     }
 
-    auto ancillary_settings = std::make_unique<SMPTE_2110_40_MediaSettings>(*m_app_settings);
+    auto ancillary_settings = std::make_shared<SMPTE_2110_40_MediaSettings>(*m_app_settings);
     return configure_media_type_helper(
         std::move(ancillary_settings), "2110-40 ancillary");
 }
@@ -521,7 +619,6 @@ ReturnStatus MediaSenderApp::configure_smpte_standards_processing()
     }
 
     m_media_sender_settings->smpte_standard_to_nodes.clear();
-    m_media_sender_settings->smpte_standard_configs.clear();
     ReturnStatus rc = ReturnStatus::success;
     for (const auto& smpte_standard : m_media_sender_settings->enabled_smpte_standards) {
         auto it = s_smpte_standard_config_map.find(smpte_standard);
@@ -559,7 +656,7 @@ ReturnStatus MediaSenderApp::initialize_sender_threads()
 {
     size_t streams_offset = 0;
     size_t sender_idx = 0;
-    auto synchronizer = std::make_shared<LinearSynchronizer>(m_media_sender_settings->smpte_standard_to_nodes.size());
+    m_synchronizer = std::make_shared<LinearSynchronizer>(m_media_sender_settings->smpte_standard_to_nodes.size());
     for (const auto& node : m_media_sender_settings->smpte_standard_to_nodes) {
         auto& smpte_standard_config = node.first;
         auto num_of_streams = node.second;
@@ -569,14 +666,14 @@ ReturnStatus MediaSenderApp::initialize_sender_threads()
         } else {
             std::cerr << "Warning: CPU affinity for Sender " << sender_idx <<
                          " is not set!!!" << std::endl;
-            sender_cpu_core = CPU_NONE;
+            sender_cpu_core = NO_CPU_AFFINITY;
         }
         auto flows = std::vector<FourTupleFlow>(
             m_flows.begin() + streams_offset,
             m_flows.begin() + streams_offset + num_of_streams * m_num_paths_per_stream);
         m_senders.push_back(std::make_unique<MediaSenderIONode>(
             m_num_paths_per_stream,
-            *m_app_settings,
+            m_app_settings,
             smpte_standard_config,
             sender_idx,
             num_of_streams,
@@ -589,7 +686,7 @@ ReturnStatus MediaSenderApp::initialize_sender_threads()
             std::cerr << "Failed to initialize streams for sender " << sender_idx << std::endl;
             return rc;
         }
-        m_senders[sender_idx]->set_synchronizer(synchronizer);
+        m_senders[sender_idx]->set_synchronizer(m_synchronizer);
         streams_offset += num_of_streams * m_num_paths_per_stream;
         sender_idx++;
     }
@@ -653,7 +750,7 @@ ReturnStatus MediaSenderApp::set_internal_media_essence_sources()
     bool contains_payload = true;
     size_t sender_index = 0;
     for (const auto& node : m_media_sender_settings->smpte_standard_to_nodes) {
-        auto& smpte_standard_config = node.first;
+        const auto& smpte_standard_config = *node.first;
         auto num_of_streams = node.second;
         for(size_t stream_index = 0; stream_index < num_of_streams; stream_index++) {
             if (smpte_standard_config.get_smpte_standard() == SMPTEStandard::ST_2110_40) {

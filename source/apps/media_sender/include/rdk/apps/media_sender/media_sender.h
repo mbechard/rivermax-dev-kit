@@ -19,15 +19,19 @@
 #ifndef RDK_APPS_MEDIA_SENDER_MEDIA_SENDER_H_
 #define RDK_APPS_MEDIA_SENDER_MEDIA_SENDER_H_
 
+#include <algorithm>
 #include <functional>
 #include <iostream>
+#include <chrono>
 #include <memory>
+#include <optional>
 #include <set>
 #include <unordered_map>
 
 #include "rdk/apps/base_app.h"
 #include "rdk/services/media/app_media_settings.h"
 #include "rdk/services/media/media_settings.h"
+#include "rdk/services/utils/synchronizer.h"
 
 using namespace rdk::io_node;
 using namespace rdk::services;
@@ -53,25 +57,25 @@ public:
 
     void init_default_values() override;
     std::set<SMPTEStandard> enabled_smpte_standards;
-    std::vector<std::unique_ptr<MediaSettings>> smpte_standard_configs;
-    std::vector<std::pair<const MediaSettings&, size_t>> smpte_standard_to_nodes;
+    std::vector<std::pair<std::shared_ptr<const MediaSettings>, size_t>> smpte_standard_to_nodes;
     bool setup_rivermax_clock;
 
     /**
-     * @brief: Returns the default number of packets in chunk for a given resolution.
+     * @brief: Returns the default number of packets in chunk of a given resolution.
      *
      * @param [in] resolution: The resolution to get the default number of packets in chunk for.
      *
-     * @return: The default number of packets in chunk.
+     * @return: The default number of packets in chunk, or no value where the resolution has none.
      */
-    static uint32_t get_default_packets_in_chunk(const Resolution& resolution)
+    static std::optional<uint32_t> find_default_packets_in_chunk(const Resolution& resolution)
     {
+        if (std::find(SUPPORTED_VIDEO_RESOLUTIONS.begin(), SUPPORTED_VIDEO_RESOLUTIONS.end(), resolution) ==
+            SUPPORTED_VIDEO_RESOLUTIONS.end()) {
+            return std::nullopt;
+        }
         auto it = DEFAULT_PACKETS_IN_CHUNK.find(static_cast<uint32_t>(resolution.width) * resolution.height);
         if (it == DEFAULT_PACKETS_IN_CHUNK.end()) {
-            std::cerr << "No default packets in chunk found for resolution: " << resolution.width << "x"
-                      << resolution.height << std::endl;
-            std::cerr << "Using default packets in chunk for: " << Resolution(_1080_WIDTH, _1080_HEIGHT) << std::endl;
-            return DEFAULT_PACKETS_IN_CHUNK.at(static_cast<uint32_t>(_1080_WIDTH * _1080_HEIGHT));
+            return std::nullopt;
         }
         return it->second;
     }
@@ -126,6 +130,8 @@ private:
     std::shared_ptr<MediaSenderSettings> m_media_sender_settings;
     /* Sender objects container */
     std::vector<std::shared_ptr<MediaSenderIONode>> m_senders;
+    /* Start-time barrier the senders share */
+    std::shared_ptr<ISynchronizer> m_synchronizer;
     /* Number of paths per stream */
     size_t m_num_paths_per_stream = 1;
     /* Network send flows */
@@ -145,8 +151,18 @@ public:
      */
     MediaSenderApp(std::unique_ptr<ISettingsBuilder<MediaSenderSettings>> settings_builder);
     virtual ~MediaSenderApp() = default;
-    ReturnStatus run() override;
-    void stop();
+    /**
+     * @brief: Returns the settings of every I/O node the application owns.
+     *
+     * The returned vector is ordered by node id, so element @c i describes the node
+     * @ref stop_io_node and @ref await_io_node address as @c i.
+     *
+     * @return: Settings of the application's I/O nodes.
+     */
+    std::vector<MediaSenderIONodeSettings> get_io_nodes_settings() const;
+    ReturnStatus stop_io_node(size_t id) override;
+    ReturnStatus await_io_node(size_t id, std::chrono::nanoseconds timeout) const override;
+    size_t num_io_nodes() const override;
     /**
      * @brief: Initializes SMPTE standards configuration.
      *
@@ -215,6 +231,8 @@ public:
         std::shared_ptr<IMediaEssenceSource> runtime_essence_source = nullptr,
         bool runtime_contains_payload = true);
 private:
+    ReturnStatus do_work() override;
+    void stop_io_nodes() noexcept override;
     ReturnStatus initialize_app_settings() final;
     ReturnStatus post_load_settings() final;
     ReturnStatus initialize_memory_strategy() override;
@@ -232,7 +250,7 @@ private:
      * @return: Status of the operation.
      */
     template <typename SettingsType>
-    ReturnStatus configure_media_type_helper(std::unique_ptr<SettingsType> settings, const std::string& smpte_standard_name);
+    ReturnStatus configure_media_type_helper(std::shared_ptr<SettingsType> settings, const std::string& smpte_standard_name);
     /**
      * @brief: Configures video types processing.
      *
