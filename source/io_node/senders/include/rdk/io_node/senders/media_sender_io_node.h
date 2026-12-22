@@ -138,7 +138,6 @@ private:
     bool m_gpu_enabled;
     std::shared_ptr<ISynchronizer> m_synchronizer;
     std::chrono::milliseconds m_print_interval_ms = std::chrono::milliseconds(DEFAULT_PRINT_TIME_INTERVAL_MS);
-    std::atomic<bool> m_stop_requested;
     mutable std::chrono::steady_clock::time_point m_last_print_time;
 public:
     /**
@@ -466,12 +465,6 @@ private:
      *          media units than one memory block.
      */
     size_t calculate_required_memory_blocks(size_t essence_size) const;
-    /**
-     * @brief: Check to see if a stop has been requested, to stop running the thread loop.
-     *
-     * @return: If the worker thread should stop.
-     */
-    bool should_stop() const;
 };
 
 inline uint64_t MediaSenderIONode::get_commit_timestamp_ns(

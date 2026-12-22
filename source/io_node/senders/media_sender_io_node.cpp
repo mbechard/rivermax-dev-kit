@@ -93,7 +93,6 @@ MediaSenderIONode::MediaSenderIONode(
     m_payload_total_memory_size(0),
     m_dscp(0), m_pcp(0), m_ecn(0),
     m_get_time_ns_cb(std::move(time_hanlder_cb)),
-    m_stop_requested(false),
     m_gpu_enabled(app_settings->gpu_id != INVALID_GPU_ID),
     m_synchronizer(nullptr)
 {
@@ -894,11 +893,6 @@ ReturnStatus MediaSenderIONode::set_media_essence_sources(
         m_stream_packs[stream_index].preload_packet_buffer_writer.reset();
     }
     return ReturnStatus::success;
-}
-
-bool MediaSenderIONode::should_stop() const
-{
-    return m_stop_requested.load() || (m_app_settings->use_signal_handler && SignalHandler::get_received_signal() >= 0);
 }
 
 void MediaSenderIONode::print_statistics(
