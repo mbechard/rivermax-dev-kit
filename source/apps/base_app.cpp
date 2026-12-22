@@ -172,7 +172,7 @@ ReturnStatus BaseApp::initialize()
 ReturnStatus BaseApp::post_load_settings()
 {
     if (m_app_settings->use_signal_handler)
-		m_signal_handler = m_rivermax_dev_kit.get_signal_handler(true);
+        m_signal_handler = m_rivermax_dev_kit.get_signal_handler(true);
     return ReturnStatus::success;
 }
 
