@@ -128,7 +128,6 @@ protected:
     size_t m_auxiliary_total_memory_size = 0;
     std::vector<StreamBufferMemorySizes> m_buffer_sizes;
     uint32_t m_print_interval_ms = 1000;
-    std::atomic<bool> m_stop_requested = false;
 
 public:
     virtual ~ReceiverIONodeBase() = default;
