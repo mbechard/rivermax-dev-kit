@@ -105,6 +105,10 @@ public:
     ReturnStatus start() final
     {
         const ReturnStatus rc = do_work();
+
+        if (m_app_settings->non_blocking_start)
+            return rc;
+
         // Only an application that gave up part way through starting its threads has any left.
         stop_io_nodes();
         stop_stats_reader();
@@ -127,6 +131,14 @@ public:
         set_app_stop_requested();
         stop_stats_reader();
         stop_io_nodes();
+        if (m_app_settings->non_blocking_start) {
+            for (auto& thread : m_threads) {
+                if (thread.joinable()) {
+                    thread.join();
+                }
+            }
+            publish_completion();
+        }
     }
     /**
      * @brief: Requests one of the application's I/O nodes to stop.
@@ -439,7 +451,7 @@ void BaseApp::run_threads(T& io_nodes)
         m_threads.push_back(std::thread(std::ref(*io_node)));
     }
 
-    if (m_app_settings->non_blocking_run)
+    if (m_app_settings->non_blocking_start)
         return;
 
     for (size_t i = first_io_node_thread; i < m_threads.size(); ++i) {
